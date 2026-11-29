@@ -276,6 +276,8 @@ mod tests {
         git(&main, &["add", "."]);
         git(&main, &["commit", "-m", "init"]);
         fs::create_dir_all(main.join("web/node_modules/left-pad")).unwrap();
+        // A file, not just folders: cp copies a folder-only tree even without reflinks.
+        fs::write(main.join("web/node_modules/left-pad/index.js"), "").unwrap();
         fs::create_dir_all(main.join(".venv")).unwrap();
         fs::write(main.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         let target = main.join("target");
@@ -299,7 +301,7 @@ mod tests {
             })
             .collect();
         // Clones need APFS or a reflink filesystem; elsewhere every clone fails cleanly.
-        let clones = here.join("web/node_modules/left-pad").is_dir();
+        let clones = here.join("web/node_modules/left-pad/index.js").is_file();
         // Temp dirs on macOS are on APFS, so there the clones must happen.
         assert!(clones || cfg!(not(target_os = "macos")));
         assert_eq!(

@@ -18,6 +18,84 @@ $ reclaim hook install         # seed new worktrees with their siblings' build o
 
 Every deletion is appended to `~/.local/state/reclaim/log` (or `$XDG_STATE_HOME/reclaim/log`).
 
+## Install
+
+reclaim runs on macOS and Linux, on arm64 and x86_64. Pick one way to install it:
+
+| Method | Install | Upgrade |
+|---|---|---|
+| Homebrew | `brew install sharno/tap/reclaim` | `brew upgrade reclaim` |
+| Prebuilt binary | download from [releases](https://github.com/sharno/reclaim/releases) (below) | download again |
+| Cargo | `cargo install --locked --git https://github.com/sharno/reclaim` | run the same command again |
+
+### Homebrew
+
+```console
+$ brew install sharno/tap/reclaim
+```
+
+The tap gets a new formula with every release. A schedule or hook set up from a Homebrew install
+points at Homebrew's version-free `opt` path, so upgrades keep them working.
+
+### Prebuilt binary
+
+Each release has a `reclaim-<target>.tar.gz` holding just the binary, with a `.sha256` checksum
+next to it:
+
+| Platform | Target |
+|---|---|
+| macOS, Apple silicon | `aarch64-apple-darwin` |
+| macOS, Intel | `x86_64-apple-darwin` |
+| Linux, arm64 | `aarch64-unknown-linux-gnu` |
+| Linux, x86_64 | `x86_64-unknown-linux-gnu` |
+
+For example, on Apple silicon:
+
+```console
+$ mkdir -p ~/.local/bin
+$ curl -fsSL https://github.com/sharno/reclaim/releases/latest/download/reclaim-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
+```
+
+A schedule or hook records where the binary is, so to upgrade, download it again into the same
+folder.
+
+### From source
+
+Needs Rust 1.89 or newer:
+
+```console
+$ cargo install --locked --git https://github.com/sharno/reclaim
+```
+
+### Requirements
+
+- git 2.38 or newer, for the check that a worktree's changes landed.
+- A git with config hooks (`hook.<name>.command`), for `reclaim hook install`.
+- The tools of the collectors you use (`podman`, `brew`, `uv`, ...). A collector whose tool is
+  missing is skipped.
+
+### Getting started
+
+```console
+$ reclaim plan               # see what would go, and how much space it frees
+$ reclaim run                # delete it
+$ reclaim schedule install   # run daily
+$ reclaim hook install       # seed new worktrees with their siblings' build output
+```
+
+### Uninstall
+
+Remove the schedule and the hook first, since both point at the binary:
+
+```console
+$ reclaim schedule remove
+$ reclaim hook remove
+```
+
+Then remove the binary (`brew uninstall reclaim`, `cargo uninstall reclaim`, or delete the
+downloaded file). The config is in `~/.config/reclaim` and the deletion log in
+`~/.local/state/reclaim`.
+
 ## What it will and won't delete
 
 reclaim deletes only what a rebuild, re-pull or reinstall gives back:
@@ -98,38 +176,6 @@ A Cargo target is cloned only when no build holds its locks and every fingerprin
 the new checkout, so Cargo never trusts output built from other sources. Virtual environments are
 never cloned: their scripts name their own path. Clones need APFS (macOS) or a reflink filesystem
 such as Btrfs or XFS (Linux); elsewhere nothing is copied. Seeding never fails the checkout.
-
-## Install
-
-With Homebrew (macOS and Linux):
-
-```console
-$ brew install sharno/tap/reclaim
-```
-
-Prebuilt binaries for macOS and Linux (arm64 and x86_64) are on the
-[releases page](https://github.com/sharno/reclaim/releases). For example, on Apple silicon:
-
-```console
-$ curl -fsSL https://github.com/sharno/reclaim/releases/latest/download/reclaim-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
-```
-
-Or build from source:
-
-```console
-$ cargo install --git https://github.com/sharno/reclaim
-```
-
-Then:
-
-```console
-$ reclaim plan
-$ reclaim schedule install
-$ reclaim hook install
-```
-
-Needs git 2.38 or newer for the worktree check, and a git with config hooks
-(`hook.<name>.command`) for seeding.
 
 ## Adding a collector
 

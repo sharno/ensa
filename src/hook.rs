@@ -3,7 +3,7 @@
 //! every repository gets seeding without touching its `.git/hooks`.
 
 use crate::HookAction;
-use crate::env::Env;
+use crate::env::{Env, own_path};
 use std::path::Path;
 
 const KEY: &str = "hook.reclaim-seed";
@@ -12,7 +12,7 @@ pub fn apply(action: HookAction, env: &Env) -> Result<(), String> {
     let git = |args: &[&str]| env.run(&env.home, "git", args).map(drop);
     match action {
         HookAction::Install => {
-            let exe = std::env::current_exe().map_err(|error| format!("own path: {error}"))?;
+            let exe = own_path()?;
             git(&[
                 "config",
                 "--global",

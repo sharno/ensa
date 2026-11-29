@@ -101,6 +101,12 @@ such as Btrfs or XFS (Linux); elsewhere nothing is copied. Seeding never fails t
 
 ## Install
 
+With Homebrew (macOS and Linux):
+
+```console
+$ brew install sharno/tap/reclaim
+```
+
 Prebuilt binaries for macOS and Linux (arm64 and x86_64) are on the
 [releases page](https://github.com/sharno/reclaim/releases). For example, on Apple silicon:
 

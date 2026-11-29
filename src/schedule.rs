@@ -1,7 +1,7 @@
 //! Runs `reclaim run` on a schedule: a launchd agent on macOS, a systemd user timer on Linux.
 
 use crate::ScheduleAction;
-use crate::env::Env;
+use crate::env::{Env, own_path};
 use crate::platform::Platform;
 use std::fs;
 use std::io::ErrorKind;
@@ -13,18 +13,14 @@ const LABEL: &str = "io.github.sharno.reclaim";
 pub fn apply(action: ScheduleAction, env: &Env) -> Result<(), String> {
     match (action, env.platform) {
         (ScheduleAction::Install { every }, Platform::MacOs) => {
-            install_launchd(env, &current_exe()?, every)
+            install_launchd(env, &own_path()?, every)
         }
         (ScheduleAction::Install { every }, Platform::Linux) => {
-            install_systemd(env, &current_exe()?, every)
+            install_systemd(env, &own_path()?, every)
         }
         (ScheduleAction::Remove, Platform::MacOs) => remove_launchd(env),
         (ScheduleAction::Remove, Platform::Linux) => remove_systemd(env),
     }
-}
-
-fn current_exe() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))
 }
 
 fn launchd_plist(env: &Env) -> PathBuf {

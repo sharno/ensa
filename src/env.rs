@@ -108,6 +108,27 @@ impl Env {
 }
 
 /// Schedulers start jobs with a minimal PATH, so add where developer tools usually live.
+/// Where to find this program later, for a schedule or a hook that outlives this run. Homebrew
+/// runs it from `<prefix>/Cellar/<formula>/<version>/bin`, which an upgrade deletes, so that maps
+/// to the version-free `<prefix>/opt/<formula>/bin` link.
+pub fn own_path() -> Result<PathBuf, String> {
+    let exe = env::current_exe().and_then(std::fs::canonicalize);
+    exe.map(|exe| stable_path(&exe))
+        .map_err(|error| format!("cannot find this program: {error}"))
+}
+
+fn stable_path(exe: &Path) -> PathBuf {
+    let parts: Vec<&std::ffi::OsStr> = exe.iter().collect();
+    match parts.iter().position(|part| *part == "Cellar") {
+        Some(cellar) if parts.len() > cellar + 3 => parts[..cellar]
+            .iter()
+            .chain(&[std::ffi::OsStr::new("opt"), parts[cellar + 1]])
+            .chain(&parts[cellar + 3..])
+            .collect(),
+        _ => exe.to_owned(),
+    }
+}
+
 fn search_path(home: &Path, inherited: OsString) -> Result<OsString, String> {
     let usual = [
         home.join(".cargo/bin"),
@@ -121,6 +142,23 @@ fn search_path(home: &Path, inherited: OsString) -> Result<OsString, String> {
     ];
     env::join_paths(env::split_paths(&inherited).chain(usual))
         .map_err(|error| format!("PATH: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn homebrew_cellar_paths_map_to_the_opt_link() {
+        assert_eq!(
+            stable_path(Path::new("/opt/homebrew/Cellar/reclaim/0.2.0/bin/reclaim")),
+            Path::new("/opt/homebrew/opt/reclaim/bin/reclaim")
+        );
+        assert_eq!(
+            stable_path(Path::new("/home/u/.cargo/bin/reclaim")),
+            Path::new("/home/u/.cargo/bin/reclaim")
+        );
+    }
 }
 
 #[cfg(test)]

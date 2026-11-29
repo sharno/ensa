@@ -29,7 +29,7 @@ pub fn apply(action: HookAction, env: &Env) -> Result<(), String> {
             Ok(())
         }
         HookAction::Remove => git(&["config", "--global", "--remove-section", KEY])
-            .map_err(|error| format!("no reclaim hook to remove: {error}")),
+            .map_err(|error| format!("remove the reclaim hook: {error}")),
     }
 }
 

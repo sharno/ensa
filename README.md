@@ -1,37 +1,40 @@
-# reclaim
+# ensa
 
 Developer machines fill up with things that can be rebuilt: Cargo `target` dirs, `node_modules`,
 virtual environments, merged worktrees, old toolchains, container images and package caches.
-`reclaim` finds what nothing uses any more and deletes it, on demand or on a schedule. It can also
+`ensa` finds what nothing uses any more and deletes it, on demand or on a schedule. It can also
 seed each new git worktree with build output cloned from its siblings, so the first build there
 is incremental.
 
+The name is Egyptian Arabic for "forget it" (إنسى): ensa takes care of what you would rather not
+think about.
+
 ```console
-$ reclaim plan                 # show what would be deleted and how big it is
-$ reclaim run                  # delete it
-$ reclaim run node-modules     # run one collector, even an opt-in one
-$ reclaim list                 # every collector, on or off, tool installed or missing
-$ reclaim log                  # what earlier runs deleted
-$ reclaim schedule install     # run daily (launchd on macOS, systemd user timer on Linux)
-$ reclaim hook install         # seed new worktrees with their siblings' build output
+$ ensa plan                 # show what would be deleted and how big it is
+$ ensa run                  # delete it
+$ ensa run node-modules     # run one collector, even an opt-in one
+$ ensa list                 # every collector, on or off, tool installed or missing
+$ ensa log                  # what earlier runs deleted
+$ ensa schedule install     # run daily (launchd on macOS, systemd user timer on Linux)
+$ ensa hook install         # seed new worktrees with their siblings' build output
 ```
 
-Every deletion is appended to `~/.local/state/reclaim/log` (or `$XDG_STATE_HOME/reclaim/log`).
+Every deletion is appended to `~/.local/state/ensa/log` (or `$XDG_STATE_HOME/ensa/log`).
 
 ## Install
 
-reclaim runs on macOS and Linux, on arm64 and x86_64. Pick one way to install it:
+ensa runs on macOS and Linux, on arm64 and x86_64. Pick one way to install it:
 
 | Method | Install | Upgrade |
 |---|---|---|
-| Homebrew | `brew install sharno/tap/reclaim` | `brew upgrade reclaim` |
-| Prebuilt binary | download from [releases](https://github.com/sharno/reclaim/releases) (below) | download again |
-| Cargo | `cargo install --locked --git https://github.com/sharno/reclaim` | run the same command again |
+| Homebrew | `brew install sharno/tap/ensa` | `brew upgrade ensa` |
+| Prebuilt binary | download from [releases](https://github.com/sharno/ensa/releases) (below) | download again |
+| Cargo | `cargo install --locked --git https://github.com/sharno/ensa` | run the same command again |
 
 ### Homebrew
 
 ```console
-$ brew install sharno/tap/reclaim
+$ brew install sharno/tap/ensa
 ```
 
 The tap gets a new formula with every release. A schedule or hook set up from a Homebrew install
@@ -39,7 +42,7 @@ points at Homebrew's version-free `opt` path, so upgrades keep them working.
 
 ### Prebuilt binary
 
-Each release has a `reclaim-<target>.tar.gz` holding just the binary, with a `.sha256` checksum
+Each release has a `ensa-<target>.tar.gz` holding just the binary, with a `.sha256` checksum
 next to it:
 
 | Platform | Target |
@@ -53,7 +56,7 @@ For example, on Apple silicon:
 
 ```console
 $ mkdir -p ~/.local/bin
-$ curl -fsSL https://github.com/sharno/reclaim/releases/latest/download/reclaim-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
+$ curl -fsSL https://github.com/sharno/ensa/releases/latest/download/ensa-aarch64-apple-darwin.tar.gz | tar -xz -C ~/.local/bin
 ```
 
 A schedule or hook records where the binary is, so to upgrade, download it again into the same
@@ -64,23 +67,23 @@ folder.
 Needs Rust 1.89 or newer:
 
 ```console
-$ cargo install --locked --git https://github.com/sharno/reclaim
+$ cargo install --locked --git https://github.com/sharno/ensa
 ```
 
 ### Requirements
 
 - git 2.38 or newer, for the check that a worktree's changes landed.
-- A git with config hooks (`hook.<name>.command`), for `reclaim hook install`.
+- A git with config hooks (`hook.<name>.command`), for `ensa hook install`.
 - The tools of the collectors you use (`podman`, `brew`, `uv`, ...). A collector whose tool is
   missing is skipped.
 
 ### Getting started
 
 ```console
-$ reclaim plan               # see what would go, and how much space it frees
-$ reclaim run                # delete it
-$ reclaim schedule install   # run daily
-$ reclaim hook install       # seed new worktrees with their siblings' build output
+$ ensa plan               # see what would go, and how much space it frees
+$ ensa run                # delete it
+$ ensa schedule install   # run daily
+$ ensa hook install       # seed new worktrees with their siblings' build output
 ```
 
 ### Uninstall
@@ -88,23 +91,23 @@ $ reclaim hook install       # seed new worktrees with their siblings' build out
 Remove the schedule and the hook first, since both point at the binary:
 
 ```console
-$ reclaim schedule remove
-$ reclaim hook remove
+$ ensa schedule remove
+$ ensa hook remove
 ```
 
-Then remove the binary (`brew uninstall reclaim`, `cargo uninstall reclaim`, or delete the
-downloaded file). The config is in `~/.config/reclaim` and the deletion log in
-`~/.local/state/reclaim`.
+Then remove the binary (`brew uninstall ensa`, `cargo uninstall ensa`, or delete the
+downloaded file). The config is in `~/.config/ensa` and the deletion log in
+`~/.local/state/ensa`.
 
 ## What it will and won't delete
 
-reclaim deletes only what a rebuild, re-pull or reinstall gives back:
+ensa deletes only what a rebuild, re-pull or reinstall gives back:
 
 - **A project folder needs proof it can be rebuilt.** `node_modules` is deleted only next to a
   lockfile, `.venv` only next to `uv.lock`, `poetry.lock`, `pdm.lock` or `Pipfile.lock`. A venv
   filled by hand with `pip install` is never touched.
 - **Anything in use is kept.** A folder is idle only when its tool has not written to it and git
-  has recorded no activity in its checkout for the idle period. reclaim also skips any checkout
+  has recorded no activity in its checkout for the idle period. ensa also skips any checkout
   a running process sits in, and holds Cargo's locks while it deletes a `target`.
 - **Worktrees go only when their work landed**: the default branch contains the branch's commits,
   or already holds all its changes (a squash or rebase merge; checked locally with
@@ -142,7 +145,7 @@ Collectors whose tool is not installed are skipped. Opt-in collectors either emp
 
 ## Configuration
 
-`~/.config/reclaim/config.toml` (or `$XDG_CONFIG_HOME/reclaim/config.toml`). Every field is
+`~/.config/ensa/config.toml` (or `$XDG_CONFIG_HOME/ensa/config.toml`). Every field is
 optional:
 
 ```toml
@@ -166,8 +169,8 @@ or a reflink filesystem shares blocks with its source, so deleting it frees less
 
 ## Seeding new worktrees
 
-`reclaim hook install` adds a git config hook to your global config that runs `reclaim seed`
-after every checkout. When `git worktree add` creates a worktree, reclaim clones each `target/`
+`ensa hook install` adds a git config hook to your global config that runs `ensa seed`
+after every checkout. When `git worktree add` creates a worktree, ensa clones each `target/`
 and `node_modules` that the repository's other worktrees have into the same place, taking the
 most recently written copy. Clones share disk blocks until either side changes a file, so they
 cost no space up front, and Cargo rebuilds only what changed.

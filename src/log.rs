@@ -1,5 +1,5 @@
-//! A record of every deletion, in `$XDG_STATE_HOME/reclaim/log` (default
-//! `~/.local/state/reclaim/log`), so a scheduled run never deletes something silently.
+//! A record of every deletion, in `$XDG_STATE_HOME/ensa/log` (default
+//! `~/.local/state/ensa/log`), so a scheduled run never deletes something silently.
 
 use crate::env::Env;
 use crate::fsutil::human;
@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 fn path(env: &Env) -> PathBuf {
-    env.state_home.join("reclaim/log")
+    env.state_home.join("ensa/log")
 }
 
 pub fn append(env: &Env, collector: &str, what: &str, bytes: u64) -> std::io::Result<()> {
@@ -43,7 +43,7 @@ pub fn show(env: &Env) -> Result<(), String> {
             Ok(())
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            println!("reclaim has not deleted anything yet");
+            println!("ensa has not deleted anything yet");
             Ok(())
         }
         Err(error) => Err(format!("{}: {error}", path.display())),

@@ -20,7 +20,7 @@ pub struct BuildDirKind {
     pub seed: Seed,
 }
 
-/// Whether `reclaim seed` clones this kind into a new worktree from a sibling worktree.
+/// Whether `ensa seed` clones this kind into a new worktree from a sibling worktree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Seed {
     Clone,

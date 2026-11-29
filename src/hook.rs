@@ -1,4 +1,4 @@
-//! `reclaim hook install|remove`: registers `reclaim seed` as a git config hook in the global
+//! `ensa hook install|remove`: registers `ensa seed` as a git config hook in the global
 //! config. Config hooks run beside a repository's own hooks, husky's included, so
 //! every repository gets seeding without touching its `.git/hooks`.
 
@@ -6,7 +6,7 @@ use crate::HookAction;
 use crate::env::{Env, own_path};
 use std::path::Path;
 
-const KEY: &str = "hook.reclaim-seed";
+const KEY: &str = "hook.ensa-seed";
 
 pub fn apply(action: HookAction, env: &Env) -> Result<(), String> {
     let git = |args: &[&str]| env.run(&env.home, "git", args).map(drop);
@@ -25,16 +25,16 @@ pub fn apply(action: HookAction, env: &Env) -> Result<(), String> {
                 &format!("{KEY}.command"),
                 &command(&exe),
             ])?;
-            println!("reclaim: new git worktrees now get build output cloned from their siblings");
+            println!("ensa: new git worktrees now get build output cloned from their siblings");
             Ok(())
         }
         HookAction::Remove => git(&["config", "--global", "--remove-section", KEY])
-            .map_err(|error| format!("remove the reclaim hook: {error}")),
+            .map_err(|error| format!("remove the ensa hook: {error}")),
     }
 }
 
 /// The hook's shell command; git appends the hook's arguments to it. The test keeps `git
-/// worktree add` working after reclaim is uninstalled, since git fails the command when a hook
+/// worktree add` working after ensa is uninstalled, since git fails the command when a hook
 /// fails.
 fn command(exe: &Path) -> String {
     let exe = quote(&exe.to_string_lossy());
@@ -52,8 +52,8 @@ mod tests {
     #[test]
     fn command_quotes_the_path() {
         assert_eq!(
-            command(Path::new("/Users/o'neil/bin/reclaim")),
-            r"[ ! -x '/Users/o'\''neil/bin/reclaim' ] || exec '/Users/o'\''neil/bin/reclaim' seed"
+            command(Path::new("/Users/o'neil/bin/ensa")),
+            r"[ ! -x '/Users/o'\''neil/bin/ensa' ] || exec '/Users/o'\''neil/bin/ensa' seed"
         );
     }
 }

@@ -1,4 +1,4 @@
-//! `reclaim seed`, the git post-checkout hook that `reclaim hook install` registers. When `git
+//! `ensa seed`, the git post-checkout hook that `ensa hook install` registers. When `git
 //! worktree add` creates a worktree, it clones each build dir the repository's other worktrees
 //! have (`target/`, `node_modules`) into the same place in the new one, taking the most recently
 //! written copy. A clone shares disk blocks until either side rewrites a file, and Cargo rebuilds
@@ -230,15 +230,15 @@ fn report(relative: &Path, outcome: Outcome, now: SystemTime) {
         Outcome::Cloned { from, written } => {
             let age = now.duration_since(written).unwrap_or_default();
             eprintln!(
-                "reclaim seed: cloned {relative} from {} (written {} ago)",
+                "ensa seed: cloned {relative} from {} (written {} ago)",
                 from.display(),
                 humantime::format_duration(Duration::from_secs(age.as_secs() / 60 * 60)),
             );
         }
         Outcome::NoSafeSource => {
-            eprintln!("reclaim seed: skipped {relative}: every sibling copy is building or newer");
+            eprintln!("ensa seed: skipped {relative}: every sibling copy is building or newer");
         }
-        Outcome::Failed(error) => eprintln!("reclaim seed: could not clone {relative}: {error}"),
+        Outcome::Failed(error) => eprintln!("ensa seed: could not clone {relative}: {error}"),
         Outcome::AlreadyPresent | Outcome::NotInThisCheckout => {}
     }
 }

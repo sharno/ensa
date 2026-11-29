@@ -1,9 +1,9 @@
-//! reclaim frees disk space by deleting what a rebuild, re-pull or reinstall restores: idle build
+//! ensa frees disk space by deleting what a rebuild, re-pull or reinstall restores: idle build
 //! output, merged worktrees, toolchains no project pins, unused container images and tool caches.
 //! It also seeds new git worktrees with build output cloned from their siblings.
 //!
-//! Every collector only plans: it returns steps, and one executor applies them. `reclaim plan`
-//! prints the same steps `reclaim run` would take.
+//! Every collector only plans: it returns steps, and one executor applies them. `ensa plan`
+//! prints the same steps `ensa run` would take.
 
 mod checkout;
 mod collectors;
@@ -55,7 +55,7 @@ enum Command {
     List,
     /// Show what earlier runs deleted.
     Log,
-    /// Run `reclaim run` on a schedule: launchd on macOS, a systemd user timer on Linux.
+    /// Run `ensa run` on a schedule: launchd on macOS, a systemd user timer on Linux.
     Schedule {
         #[command(subcommand)]
         action: ScheduleAction,
@@ -99,7 +99,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("reclaim: {error}");
+            eprintln!("ensa: {error}");
             ExitCode::FAILURE
         }
     }
@@ -125,7 +125,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         // even though the worktree exists, so problems are printed and the hook succeeds.
         Command::Seed { args } => {
             if let Err(error) = quiet_env().and_then(|env| seed::run(&args, &env)) {
-                eprintln!("reclaim seed: {error}");
+                eprintln!("ensa seed: {error}");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -161,11 +161,11 @@ fn collect(
     );
     match (mode, before, platform::free_bytes(&env.home)) {
         (Mode::Report, _, _) => println!(
-            "reclaim: would free up to {} of folders (less where clones share disk blocks), plus what the tools clean",
+            "ensa: would free up to {} of folders (less where clones share disk blocks), plus what the tools clean",
             fsutil::human(tally.bytes)
         ),
         (Mode::Apply, Ok(before), Ok(after)) => println!(
-            "reclaim: freed {}, {} free",
+            "ensa: freed {}, {} free",
             fsutil::human(after.saturating_sub(before)),
             fsutil::human(after)
         ),

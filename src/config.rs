@@ -1,4 +1,4 @@
-//! `~/.config/reclaim/config.toml`, decoded once into `Settings`. Every field is optional:
+//! `~/.config/ensa/config.toml`, decoded once into `Settings`. Every field is optional:
 //!
 //! ```toml
 //! roots = ["~/src", "~/work"]   # where projects live; default: common code folders that exist
@@ -58,7 +58,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(env: &Env) -> Result<Self, String> {
-        let path = env.config_home.join("reclaim/config.toml");
+        let path = env.config_home.join("ensa/config.toml");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => String::new(),

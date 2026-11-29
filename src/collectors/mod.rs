@@ -63,7 +63,7 @@ pub const ALL: &[Collector] = &[
 pub fn by_name(name: &str) -> Result<&'static Collector, String> {
     ALL.iter()
         .find(|collector| collector.name() == name)
-        .ok_or_else(|| format!("unknown collector {name}; `reclaim list` shows them all"))
+        .ok_or_else(|| format!("unknown collector {name}; `ensa list` shows them all"))
 }
 
 impl Collector {
@@ -105,7 +105,7 @@ impl Collector {
         }
     }
 
-    /// The program this collector needs, for `reclaim list`.
+    /// The program this collector needs, for `ensa list`.
     pub fn program(&self) -> Option<&'static str> {
         match self {
             Self::Worktrees => Some("git"),

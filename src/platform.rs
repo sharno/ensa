@@ -17,7 +17,7 @@ impl Platform {
             "macos" => Ok(Self::MacOs),
             "linux" => Ok(Self::Linux),
             other => Err(format!(
-                "{other} is not supported; reclaim runs on macOS and Linux"
+                "{other} is not supported; ensa runs on macOS and Linux"
             )),
         }
     }

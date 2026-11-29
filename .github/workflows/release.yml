@@ -1,4 +1,4 @@
-# Pushing a vX.Y.Z tag that matches Cargo.toml builds `reclaim` per platform, publishes the
+# Pushing a vX.Y.Z tag that matches Cargo.toml builds `ensa` per platform, publishes the
 # archives and their checksums as a GitHub release, and points the sharno/homebrew-tap formula at
 # them.
 name: Release
@@ -32,11 +32,11 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$version"
       - run: cargo build --release --locked --target ${{ matrix.target }}
       # Archive names carry no version, so releases/latest/download/<name> always works.
-      - run: tar -czf "reclaim-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" reclaim
+      - run: tar -czf "ensa-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" ensa
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: reclaim-*.tar.gz
+          path: ensa-*.tar.gz
           if-no-files-found: error
 
   release:
@@ -62,9 +62,9 @@ jobs:
       - name: Point the Homebrew formula at the release
         run: |
           mkdir -p tap/Formula
-          scripts/homebrew-formula.sh "$GITHUB_REF_NAME" dist > tap/Formula/reclaim.rb
+          scripts/homebrew-formula.sh "$GITHUB_REF_NAME" dist > tap/Formula/ensa.rb
           git -C tap config user.name "github-actions[bot]"
           git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C tap add Formula/reclaim.rb
-          git -C tap commit -m "reclaim $GITHUB_REF_NAME"
+          git -C tap add Formula/ensa.rb
+          git -C tap commit -m "ensa $GITHUB_REF_NAME"
           git -C tap push

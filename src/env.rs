@@ -152,12 +152,12 @@ mod tests {
     #[test]
     fn homebrew_cellar_paths_map_to_the_opt_link() {
         assert_eq!(
-            stable_path(Path::new("/opt/homebrew/Cellar/reclaim/0.2.0/bin/reclaim")),
-            Path::new("/opt/homebrew/opt/reclaim/bin/reclaim")
+            stable_path(Path::new("/opt/homebrew/Cellar/ensa/0.2.0/bin/ensa")),
+            Path::new("/opt/homebrew/opt/ensa/bin/ensa")
         );
         assert_eq!(
-            stable_path(Path::new("/home/u/.cargo/bin/reclaim")),
-            Path::new("/home/u/.cargo/bin/reclaim")
+            stable_path(Path::new("/home/u/.cargo/bin/ensa")),
+            Path::new("/home/u/.cargo/bin/ensa")
         );
     }
 }

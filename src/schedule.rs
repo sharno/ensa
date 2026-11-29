@@ -1,4 +1,4 @@
-//! Runs `reclaim run` on a schedule: a launchd agent on macOS, a systemd user timer on Linux.
+//! Runs `ensa run` on a schedule: a launchd agent on macOS, a systemd user timer on Linux.
 
 use crate::ScheduleAction;
 use crate::env::{Env, own_path};
@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const LABEL: &str = "io.github.sharno.reclaim";
+const LABEL: &str = "io.github.sharno.ensa";
 
 pub fn apply(action: ScheduleAction, env: &Env) -> Result<(), String> {
     match (action, env.platform) {
@@ -34,7 +34,7 @@ fn launchd_domain() -> String {
 
 fn install_launchd(env: &Env, exe: &Path, every: Duration) -> Result<(), String> {
     let plist = launchd_plist(env);
-    let log = env.home.join("Library/Logs/reclaim.log");
+    let log = env.home.join("Library/Logs/ensa.log");
     write(
         &plist,
         &plist_text(exe, every, &env.path.to_string_lossy(), &log),
@@ -52,7 +52,7 @@ fn install_launchd(env: &Env, exe: &Path, every: Duration) -> Result<(), String>
         &["bootstrap", &domain, &plist.to_string_lossy()],
     )?;
     println!(
-        "reclaim runs every {}; log: {}",
+        "ensa runs every {}; log: {}",
         humantime::format_duration(every),
         log.display()
     );
@@ -76,18 +76,18 @@ fn systemd_dir(env: &Env) -> PathBuf {
 fn install_systemd(env: &Env, exe: &Path, every: Duration) -> Result<(), String> {
     let dir = systemd_dir(env);
     write(
-        &dir.join("reclaim.service"),
+        &dir.join("ensa.service"),
         &service_text(exe, &env.path.to_string_lossy()),
     )?;
-    write(&dir.join("reclaim.timer"), &timer_text(every))?;
+    write(&dir.join("ensa.timer"), &timer_text(every))?;
     env.run(&env.home, "systemctl", &["--user", "daemon-reload"])?;
     env.run(
         &env.home,
         "systemctl",
-        &["--user", "enable", "--now", "reclaim.timer"],
+        &["--user", "enable", "--now", "ensa.timer"],
     )?;
     println!(
-        "reclaim runs every {}; log: journalctl --user -u reclaim",
+        "ensa runs every {}; log: journalctl --user -u ensa",
         humantime::format_duration(every)
     );
     Ok(())
@@ -98,10 +98,10 @@ fn remove_systemd(env: &Env) -> Result<(), String> {
     let _ = env.run(
         &env.home,
         "systemctl",
-        &["--user", "disable", "--now", "reclaim.timer"],
+        &["--user", "disable", "--now", "ensa.timer"],
     );
-    remove(&dir.join("reclaim.timer"))?;
-    remove(&dir.join("reclaim.service"))?;
+    remove(&dir.join("ensa.timer"))?;
+    remove(&dir.join("ensa.service"))?;
     env.run(&env.home, "systemctl", &["--user", "daemon-reload"])
         .map(drop)
 }
@@ -153,7 +153,7 @@ fn plist_text(exe: &Path, every: Duration, path: &str, log: &Path) -> String {
 
 fn service_text(exe: &Path, path: &str) -> String {
     format!(
-        "[Unit]\nDescription=Free disk space with reclaim\n\n\
+        "[Unit]\nDescription=Free disk space with ensa\n\n\
          [Service]\nType=oneshot\nExecStart=\"{}\" run\nEnvironment=\"PATH={path}\"\n\
          Nice=10\nIOSchedulingClass=idle\n",
         exe.display()
@@ -162,7 +162,7 @@ fn service_text(exe: &Path, path: &str) -> String {
 
 fn timer_text(every: Duration) -> String {
     format!(
-        "[Unit]\nDescription=Run reclaim every {}\n\n\
+        "[Unit]\nDescription=Run ensa every {}\n\n\
          [Timer]\nOnBootSec=15min\nOnUnitActiveSec={}s\n\n\
          [Install]\nWantedBy=timers.target\n",
         humantime::format_duration(every),
@@ -192,8 +192,8 @@ mod tests {
         assert!(plist.contains("<string>/bin/re&amp;claim</string><string>run</string>"));
         assert!(plist.contains("<integer>86400</integer>"));
         assert!(
-            service_text(Path::new("/bin/reclaim"), "/usr/bin")
-                .contains("ExecStart=\"/bin/reclaim\" run")
+            service_text(Path::new("/bin/ensa"), "/usr/bin")
+                .contains("ExecStart=\"/bin/ensa\" run")
         );
         assert!(timer_text(day).contains("OnUnitActiveSec=86400s"));
     }

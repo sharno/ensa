@@ -3,7 +3,7 @@
 
 use crate::platform::Platform;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -118,12 +118,13 @@ pub fn own_path() -> Result<PathBuf, String> {
 }
 
 fn stable_path(exe: &Path) -> PathBuf {
-    let parts: Vec<&std::ffi::OsStr> = exe.iter().collect();
-    match parts.iter().position(|part| *part == "Cellar") {
-        Some(cellar) if parts.len() > cellar + 3 => parts[..cellar]
+    let parts: Vec<&OsStr> = exe.iter().collect();
+    let cellar = parts.iter().position(|part| *part == "Cellar");
+    match cellar.map(|at| parts.split_at(at)) {
+        Some((prefix, [_cellar, formula, _version, rest @ ..])) => prefix
             .iter()
-            .chain(&[std::ffi::OsStr::new("opt"), parts[cellar + 1]])
-            .chain(&parts[cellar + 3..])
+            .chain([&OsStr::new("opt"), formula])
+            .chain(rest)
             .collect(),
         _ => exe.to_owned(),
     }

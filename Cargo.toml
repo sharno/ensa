@@ -1,6 +1,6 @@
 [package]
 name = "reclaim"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Frees disk space by deleting build output, merged worktrees, unused toolchains and caches that a rebuild or reinstall restores"

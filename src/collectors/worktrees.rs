@@ -1,17 +1,18 @@
-//! Removes linked worktrees whose work landed: merged, nothing uncommitted, no git activity for a
-//! while, not locked, and no process inside. `git worktree remove` itself refuses a worktree with
-//! modified or untracked files, so even a wrong merge verdict cannot lose uncommitted work.
+//! Removes linked worktrees whose work landed: every change is on the default branch, nothing is
+//! uncommitted, git saw no activity for a while, and nothing holds the worktree. `git worktree
+//! remove` itself refuses a worktree with modified or untracked files, so even a wrong verdict
+//! cannot lose uncommitted work.
 
 use super::{Collector, Context};
 use crate::checkout::Checkout;
 use crate::env::Env;
 use crate::step::{Effect, Step, days};
-use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const WHAT: &str = "linked git worktrees merged upstream, clean and idle 14 days; `git worktree add` restores them";
+pub const WHAT: &str =
+    "linked git worktrees whose changes are all on the default branch, clean and idle 14 days";
 
 pub const IDLE: Duration = Duration::from_secs(14 * 86_400);
 
@@ -22,18 +23,14 @@ const DEFAULT_BRANCHES: [&str; 3] = [
     "refs/remotes/origin/master",
 ];
 
-/// Whether merged pull requests can be looked up. Without `gh`, only commits that reached the
-/// default branch unchanged count as merged, so squash-merged worktrees are kept.
-#[derive(Clone, Copy)]
-enum PullRequests {
-    Gh,
-    Unavailable,
-}
-
-enum Merge {
-    Merged(&'static str),
-    Unmerged,
-    Unknown(String),
+#[derive(Debug, PartialEq, Eq)]
+enum Landed {
+    /// The default branch contains HEAD itself.
+    AsCommits,
+    /// The default branch holds every change on the branch under other commits: a squash or
+    /// rebase merge.
+    AsChanges,
+    No,
 }
 
 pub fn plan(collector: &Collector, context: &Context) -> Vec<Step> {
@@ -50,17 +47,7 @@ pub fn plan(collector: &Collector, context: &Context) -> Vec<Step> {
             (idle > threshold).then_some((worktree, idle))
         })
         .collect();
-    let pull_requests = match env.on_path("gh") {
-        true => PullRequests::Gh,
-        false => PullRequests::Unavailable,
-    };
-    let gh_note = match (pull_requests, idle.is_empty()) {
-        (PullRequests::Unavailable, false) => Some(Step::Note(
-            "gh is not installed, so squash-merged worktrees are kept".to_owned(),
-        )),
-        _ => None,
-    };
-    // Fetch each repository once, so merge checks see what landed upstream.
+    // Fetch each repository once, so the checks see what landed upstream.
     let repositories: BTreeSet<PathBuf> = idle
         .iter()
         .filter_map(|(worktree, _)| worktree.main_root())
@@ -68,25 +55,18 @@ pub fn plan(collector: &Collector, context: &Context) -> Vec<Step> {
     let fetches = repositories.into_iter().filter_map(|main| {
         env.run(&main, "git", &["fetch", "--quiet", "origin"])
             .err()
-            .map(|error| Step::Note(format!("merge checks use the last fetch: {error}")))
+            .map(|error| Step::Note(format!("checks use the last fetch: {error}")))
     });
     // `chain` drains the fetches before judging any worktree.
-    gh_note
-        .into_iter()
-        .chain(fetches)
+    fetches
         .chain(
             idle.into_iter()
-                .filter_map(|(worktree, idle)| judge(worktree, idle, pull_requests, env)),
+                .filter_map(|(worktree, idle)| judge(worktree, idle, env)),
         )
         .collect()
 }
 
-fn judge(
-    worktree: Checkout,
-    idle: Duration,
-    pull_requests: PullRequests,
-    env: &Env,
-) -> Option<Step> {
+fn judge(worktree: Checkout, idle: Duration, env: &Env) -> Option<Step> {
     let shown = worktree.root.display().to_string();
     let Some(main) = worktree.main_root() else {
         return Some(Step::Problem(format!(
@@ -96,27 +76,27 @@ fn judge(
     match env.run(&worktree.root, "git", &["status", "--porcelain"]) {
         Err(error) => Some(Step::Problem(error)),
         Ok(changes) if !changes.trim().is_empty() => None,
-        Ok(_) => match (
-            merged(&worktree.root, pull_requests, env),
-            hold(&worktree, &env.cwds),
-        ) {
-            (Merge::Unmerged, _) => None,
-            (Merge::Unknown(error), _) => Some(Step::Note(format!("keep {shown}: {error}"))),
-            (Merge::Merged(_), Some(reason)) => {
-                Some(Step::Note(format!("keep {shown}: merged, but {reason}")))
+        Ok(_) => {
+            let how = match landed(&worktree.root, env) {
+                Landed::No => return None,
+                Landed::AsCommits => "on the default branch",
+                Landed::AsChanges => "its changes are on the default branch",
+            };
+            match hold(&worktree, &env.cwds) {
+                Some(reason) => Some(Step::Note(format!("keep {shown}: landed, but {reason}"))),
+                None => Some(Step::Act {
+                    what: format!("remove worktree {shown} ({how}, idle {})", days(idle)),
+                    effect: Effect::RemoveWorktree {
+                        main,
+                        worktree: worktree.root,
+                    },
+                }),
             }
-            (Merge::Merged(how), None) => Some(Step::Act {
-                what: format!("remove worktree {shown} ({how}, idle {})", days(idle)),
-                effect: Effect::RemoveWorktree {
-                    main,
-                    worktree: worktree.root,
-                },
-            }),
-        },
+        }
     }
 }
 
-/// Why a merged worktree still stays, if it does.
+/// Why a landed worktree still stays, if it does.
 fn hold(worktree: &Checkout, cwds: &[PathBuf]) -> Option<&'static str> {
     [
         (worktree.is_locked(), "locked by its tool"),
@@ -131,98 +111,53 @@ fn hold(worktree: &Checkout, cwds: &[PathBuf]) -> Option<&'static str> {
     .find_map(|(held, reason)| held.then_some(reason))
 }
 
-/// Whether every commit in the worktree reached the default branch, directly or through a
-/// merged pull request. A squash merge rewrites the commits, so only the PR shows they landed.
-fn merged(root: &Path, pull_requests: PullRequests, env: &Env) -> Merge {
-    let on_default = DEFAULT_BRANCHES
-        .iter()
-        .find(|branch| {
-            env.run(root, "git", &["rev-parse", "--verify", "--quiet", branch])
-                .is_ok()
-        })
-        .is_some_and(|branch| contains_head(root, env, branch));
-    let branch = env
-        .run(root, "git", &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .ok()
-        .map(|branch| branch.trim().to_owned());
-    match (on_default, branch, pull_requests) {
-        (true, _, _) => Merge::Merged("on the default branch"),
-        // A detached HEAD with commits of its own has no PR to check.
-        (false, None, _) | (false, Some(_), PullRequests::Unavailable) => Merge::Unmerged,
-        (false, Some(branch), PullRequests::Gh) => match merged_pr_heads(root, env, &branch) {
-            Err(error) => Merge::Unknown(error),
-            Ok(heads) if heads.iter().any(|head| contains_head(root, env, head)) => {
-                Merge::Merged("its PR merged")
-            }
-            Ok(_) => Merge::Unmerged,
-        },
+fn landed(root: &Path, env: &Env) -> Landed {
+    let base = DEFAULT_BRANCHES.iter().find(|branch| {
+        env.run(root, "git", &["rev-parse", "--verify", "--quiet", branch])
+            .is_ok()
+    });
+    match base {
+        None => Landed::No,
+        Some(base) if contains_head(root, env, base) => Landed::AsCommits,
+        Some(base) if changes_on(root, env, base) => Landed::AsChanges,
+        Some(_) => Landed::No,
     }
 }
 
-/// Whether `commit` contains HEAD. A commit missing locally contains nothing.
-fn contains_head(root: &Path, env: &Env, commit: &str) -> bool {
-    env.run(
-        root,
-        "git",
-        &["merge-base", "--is-ancestor", "HEAD", commit],
-    )
-    .is_ok()
+/// Whether `base` contains HEAD. A commit missing locally contains nothing.
+fn contains_head(root: &Path, env: &Env, base: &str) -> bool {
+    env.run(root, "git", &["merge-base", "--is-ancestor", "HEAD", base])
+        .is_ok()
 }
 
-#[derive(Deserialize)]
-struct PullRequest {
-    #[serde(rename = "headRefOid")]
-    head: String,
-}
-
-/// Head commits of merged PRs from `branch`. A PR's head holds every commit pushed to it, so a
-/// HEAD it contains has nothing left to land.
-fn merged_pr_heads(root: &Path, env: &Env, branch: &str) -> Result<Vec<String>, String> {
-    let json = env.run(
-        root,
-        "gh",
-        &[
-            "pr",
-            "list",
-            "--head",
-            branch,
-            "--state",
-            "merged",
-            "--json",
-            "headRefOid",
-            "--limit",
-            "20",
-        ],
-    )?;
-    serde_json::from_str::<Vec<PullRequest>>(&json)
-        .map(|prs| prs.into_iter().map(|pr| pr.head).collect())
-        .map_err(|error| format!("gh pr list: {error}"))
+/// Whether merging HEAD into `base` would change nothing, so every change on the branch is
+/// already there, however it got there. Needs no forge or network, unlike asking for merged pull
+/// requests. A conflict counts as not landed, which keeps a branch whose lines `base` changed
+/// again since, and so does an error from git older than 2.38, which lacks `--write-tree`.
+fn changes_on(root: &Path, env: &Env, base: &str) -> bool {
+    let merged = env.run(root, "git", &["merge-tree", "--write-tree", base, "HEAD"]);
+    let tree = env.run(root, "git", &["rev-parse", &format!("{base}^{{tree}}")]);
+    match (merged, tree) {
+        (Ok(merged), Ok(tree)) => merged.lines().next().map(str::trim) == Some(tree.trim()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use crate::env::testing::{self, git};
+    use std::fs;
     use std::time::SystemTime;
 
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
-            .args([
-                "-c",
-                "init.defaultBranch=main",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(status.status.success(), "git {args:?}: {status:?}");
+    fn commit_file(dir: &Path, name: &str, contents: &str) {
+        fs::write(dir.join(name), contents).unwrap();
+        git(dir, &["add", name]);
+        git(dir, &["commit", "-m", name]);
     }
 
     #[test]
-    fn merged_means_the_default_branch_has_every_commit() {
+    fn landed_covers_merges_squashes_and_pending_work() {
         let _guard = crate::FORK_GUARD
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -231,24 +166,26 @@ mod tests {
         git(root, &["init", "--bare", "origin.git"]);
         git(root, &["clone", "origin.git", "main"]);
         let main = root.join("main");
-        git(&main, &["commit", "--allow-empty", "-m", "first"]);
+        commit_file(&main, "base.txt", "base\n");
         git(&main, &["push", "origin", "HEAD:main"]);
         git(&main, &["remote", "set-head", "origin", "main"]);
-        git(&main, &["worktree", "add", "-b", "landed", "../landed"]);
-        git(&main, &["worktree", "add", "-b", "pending", "../pending"]);
-        git(
-            &root.join("pending"),
-            &["commit", "--allow-empty", "-m", "unpushed"],
-        );
 
-        let env = Env::for_test(root, SystemTime::now());
-        assert!(matches!(
-            merged(&root.join("landed"), PullRequests::Unavailable, &env),
-            Merge::Merged(_)
-        ));
-        assert!(matches!(
-            merged(&root.join("pending"), PullRequests::Unavailable, &env),
-            Merge::Unmerged
-        ));
+        git(&main, &["worktree", "add", "-b", "merged", "../merged"]);
+        git(&main, &["worktree", "add", "-b", "squashed", "../squashed"]);
+        commit_file(&root.join("squashed"), "feature.txt", "one\n");
+        commit_file(&root.join("squashed"), "feature.txt", "one\ntwo\n");
+        git(&main, &["worktree", "add", "-b", "pending", "../pending"]);
+        commit_file(&root.join("pending"), "pending.txt", "work\n");
+
+        // Land `squashed` as one new commit, the way a squash merge does.
+        git(&main, &["merge", "--squash", "squashed"]);
+        git(&main, &["commit", "-m", "squash"]);
+        git(&main, &["push", "origin", "HEAD:main"]);
+        git(&main, &["fetch", "origin"]);
+
+        let env = testing::system(root, SystemTime::now());
+        assert_eq!(landed(&root.join("merged"), &env), Landed::AsCommits);
+        assert_eq!(landed(&root.join("squashed"), &env), Landed::AsChanges);
+        assert_eq!(landed(&root.join("pending"), &env), Landed::No);
     }
 }

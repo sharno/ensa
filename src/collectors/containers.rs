@@ -227,6 +227,67 @@ fn podman_anonymous(listing: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::testing;
+    use std::path::Path;
+    use std::time::SystemTime;
+
+    /// What each planned step says, without carrying it out.
+    fn plan_lines(
+        engine: Engine,
+        platform: Platform,
+        script: fn(&[&str]) -> &'static str,
+    ) -> Vec<String> {
+        let mut env = testing::scripted(
+            Path::new("/home"),
+            SystemTime::UNIX_EPOCH,
+            &["podman", "docker"],
+            move |_, _, args| Ok(script(args).to_owned()),
+        );
+        env.platform = platform;
+        plan(engine, &env)
+            .into_iter()
+            .map(|step| match step {
+                Step::Act { what, .. } => what,
+                Step::Note(note) => format!("note: {note}"),
+                Step::Problem(problem) => format!("problem: {problem}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn skips_a_stopped_podman_vm_and_trims_a_running_one() {
+        let stopped = plan_lines(Engine::Podman, Platform::MacOs, |args| match args {
+            ["machine", "inspect", ..] => "stopped\n",
+            _ => panic!("ran {args:?} with the VM stopped"),
+        });
+        assert_eq!(stopped, ["note: skip: the VM is stopped"]);
+
+        let running = plan_lines(Engine::Podman, Platform::MacOs, |args| match args {
+            ["machine", "inspect", ..] => "running\n",
+            ["volume", "ls", ..] => "d382f0 true\npostgres false\n",
+            _ => panic!("unexpected podman {args:?}"),
+        });
+        assert_eq!(
+            running,
+            [
+                "prune images no container uses, created over 7 days ago",
+                "remove 1 anonymous volumes no container uses",
+                "trim the VM disk",
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_docker_on_podman_to_the_podman_collector() {
+        let lines = plan_lines(Engine::Docker, Platform::Linux, |args| match args {
+            ["version", ..] => "Podman Engine Conmon \n",
+            _ => panic!("unexpected docker {args:?}"),
+        });
+        assert_eq!(
+            lines,
+            ["note: skip: docker talks to Podman; the podman collector covers it"]
+        );
+    }
 
     #[test]
     fn keeps_named_podman_volumes() {

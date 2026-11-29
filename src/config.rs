@@ -58,7 +58,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(env: &Env) -> Result<Self, String> {
-        let path = config_path(env);
+        let path = env.config_home.join("reclaim/config.toml");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
@@ -67,7 +67,7 @@ impl Settings {
         Self::parse(&text, &env.home).map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    fn parse(text: &str, home: &Path) -> Result<Self, String> {
+    pub fn parse(text: &str, home: &Path) -> Result<Self, String> {
         let raw: RawConfig = toml::from_str(text).map_err(|error| error.to_string())?;
         let enable = names(&raw.enable)?;
         let disable = names(&raw.disable)?;
@@ -126,13 +126,6 @@ fn idle_override(name: &str, value: &str) -> Result<(&'static str, Duration), St
     humantime::parse_duration(value)
         .map(|duration| (collector.name(), duration))
         .map_err(|error| format!("idle.{name}: {error}"))
-}
-
-fn config_path(env: &Env) -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env.home.join(".config"))
-        .join("reclaim/config.toml")
 }
 
 fn expand(root: &str, home: &Path) -> PathBuf {

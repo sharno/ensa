@@ -7,7 +7,7 @@ mod containers;
 mod pinned;
 mod worktrees;
 
-pub use build_dirs::{BUILD_DIR_KINDS, BuildDir, LockedTarget};
+pub use build_dirs::{BUILD_DIR_KINDS, BuildDir, LockedTarget, Seed, SeedRefusal, SeedSource};
 
 use crate::config::Settings;
 use crate::env::Env;
@@ -16,7 +16,7 @@ use crate::survey::Survey;
 use build_dirs::BuildDirKind;
 use caches::CacheSpec;
 use containers::Engine;
-use pinned::Pinned;
+use pinned::VersionManager;
 use std::cell::OnceCell;
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ pub enum Enablement {
 pub enum Collector {
     Worktrees,
     BuildDirs(&'static BuildDirKind),
-    Pinned(Pinned),
+    Pinned(&'static dyn VersionManager),
     Containers(Engine),
     Cache(&'static CacheSpec),
 }
@@ -43,8 +43,9 @@ pub const ALL: &[Collector] = &[
     Collector::BuildDirs(&build_dirs::NODE_MODULES),
     Collector::BuildDirs(&build_dirs::PYTHON_VENVS),
     Collector::BuildDirs(&build_dirs::PYTHON_CACHES),
-    Collector::Pinned(Pinned::Rustup),
-    Collector::Pinned(Pinned::UvPython),
+    Collector::Pinned(&pinned::Rustup),
+    Collector::Pinned(&pinned::UvPython),
+    Collector::Pinned(&pinned::Pyenv),
     Collector::Containers(Engine::Podman),
     Collector::Containers(Engine::Docker),
     Collector::Cache(&caches::BREW),
@@ -119,7 +120,7 @@ impl Collector {
         match self {
             Self::Worktrees => worktrees::plan(self, context),
             Self::BuildDirs(kind) => build_dirs::plan(self, kind, context),
-            Self::Pinned(pinned) => pinned::plan(*pinned, context),
+            Self::Pinned(manager) => pinned::plan(*manager, context),
             Self::Containers(engine) => containers::plan(*engine, context.env),
             Self::Cache(cache) => caches::plan(cache, context.env),
         }
@@ -150,5 +151,18 @@ impl<'a> Context<'a> {
 
     pub fn resurvey(self) -> Self {
         Self::new(self.env, self.settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Names select collectors on the command line and in the config, so each picks one.
+    #[test]
+    fn collector_names_are_unique() {
+        let names: BTreeSet<&str> = ALL.iter().map(Collector::name).collect();
+        assert_eq!(names.len(), ALL.len());
     }
 }

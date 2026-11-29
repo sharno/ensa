@@ -41,7 +41,7 @@ fn install_launchd(env: &Env, exe: &Path, every: Duration) -> Result<(), String>
     let log = env.home.join("Library/Logs/reclaim.log");
     write(
         &plist,
-        &plist_text(exe, every, &env.path().to_string_lossy(), &log),
+        &plist_text(exe, every, &env.path.to_string_lossy(), &log),
     )?;
     let domain = launchd_domain();
     // Replacing a loaded agent needs it unloaded first; a first install has nothing to unload.
@@ -74,17 +74,14 @@ fn remove_launchd(env: &Env) -> Result<(), String> {
 }
 
 fn systemd_dir(env: &Env) -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env.home.join(".config"))
-        .join("systemd/user")
+    env.config_home.join("systemd/user")
 }
 
 fn install_systemd(env: &Env, exe: &Path, every: Duration) -> Result<(), String> {
     let dir = systemd_dir(env);
     write(
         &dir.join("reclaim.service"),
-        &service_text(exe, &env.path().to_string_lossy()),
+        &service_text(exe, &env.path.to_string_lossy()),
     )?;
     write(&dir.join("reclaim.timer"), &timer_text(every))?;
     env.run(&env.home, "systemctl", &["--user", "daemon-reload"])?;

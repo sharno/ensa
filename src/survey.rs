@@ -63,6 +63,17 @@ impl Survey {
     }
 }
 
+/// The build dirs under `root`, found the same way a survey finds them.
+pub fn build_dirs(root: &Path, depth: usize) -> Vec<BuildDir> {
+    walk(root, depth)
+        .into_iter()
+        .filter_map(|found| match found {
+            Found::BuildDir(dir) => Some(dir),
+            Found::Repository(_) | Found::PinFile(_) | Found::Venv(_) => None,
+        })
+        .collect()
+}
+
 fn walk_root(root: &Path, depth: usize) -> Vec<Found> {
     repository(root)
         .into_iter()

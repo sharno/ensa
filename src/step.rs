@@ -3,7 +3,7 @@
 use crate::collectors::LockedTarget;
 use crate::env::Env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub enum Step {
@@ -62,6 +62,18 @@ fn remove_dir(dir: PathBuf) -> Result<Option<String>, String> {
     fs::remove_dir_all(&dir)
         .map(|()| None)
         .map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+impl Effect {
+    /// The folder this effect deletes, if it deletes one.
+    pub fn dir(&self) -> Option<&Path> {
+        match self {
+            Self::RemoveCargoTarget(locked) => Some(locked.path()),
+            Self::RemoveDir(dir) => Some(dir),
+            Self::RemoveWorktree { worktree, .. } => Some(worktree),
+            Self::Run { .. } => None,
+        }
+    }
 }
 
 pub fn run(program: &'static str, args: &[&str]) -> Effect {

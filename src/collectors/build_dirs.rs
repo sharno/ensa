@@ -3,7 +3,7 @@
 
 use super::{Collector, Context};
 use crate::checkout::Checkout;
-use crate::fsutil::{newest_mtime, subdirs};
+use crate::fsutil::{entries, newest_mtime, subdirs};
 use crate::step::{Effect, Step, days};
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -17,6 +17,16 @@ pub struct BuildDirKind {
     pub what: &'static str,
     pub idle: Duration,
     pub recognize: Recognize,
+    pub seed: Seed,
+}
+
+/// Whether `reclaim seed` clones this kind into a new worktree from a sibling worktree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Seed {
+    Clone,
+    /// A venv's scripts name the venv's own path, so a clone would run the sibling's Python; a
+    /// cache rebuilds quickly anyway.
+    Never,
 }
 
 pub enum Recognize {
@@ -38,6 +48,7 @@ pub const CARGO_TARGETS: BuildDirKind = BuildDirKind {
     what: "Cargo target dirs no build wrote to for 7 days; `cargo build` restores them",
     idle: Duration::from_secs(7 * DAY),
     recognize: Recognize::CargoTag,
+    seed: Seed::Clone,
 };
 
 pub const NODE_MODULES: BuildDirKind = BuildDirKind {
@@ -58,6 +69,7 @@ pub const NODE_MODULES: BuildDirKind = BuildDirKind {
             "bun.lockb",
         ],
     },
+    seed: Seed::Clone,
 };
 
 pub const PYTHON_VENVS: BuildDirKind = BuildDirKind {
@@ -69,6 +81,7 @@ pub const PYTHON_VENVS: BuildDirKind = BuildDirKind {
         inside: &["pyvenv.cfg"],
         beside: &["uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock"],
     },
+    seed: Seed::Never,
 };
 
 pub const PYTHON_CACHES: BuildDirKind = BuildDirKind {
@@ -80,6 +93,7 @@ pub const PYTHON_CACHES: BuildDirKind = BuildDirKind {
         inside: &[],
         beside: &[],
     },
+    seed: Seed::Never,
 };
 
 /// Every kind, enabled or not: a survey stops at any of them, since none holds projects.
@@ -109,6 +123,18 @@ impl BuildDirKind {
     }
 }
 
+impl BuildDirKind {
+    /// How deep a tool writes new entries: `target/debug/deps`, but `node_modules/<package>`. A
+    /// directory's mtime changes when entries are added, so these levels date the last write
+    /// without walking the whole tree.
+    fn activity_depth(&self) -> usize {
+        match self.recognize {
+            Recognize::CargoTag => 2,
+            Recognize::Named { .. } => 1,
+        }
+    }
+}
+
 pub struct BuildDir {
     pub kind: &'static BuildDirKind,
     pub path: PathBuf,
@@ -121,6 +147,64 @@ impl BuildDir {
             path: path.to_owned(),
         }
     }
+
+    pub fn last_written(&self) -> io::Result<SystemTime> {
+        newest_mtime(&self.path, self.kind.activity_depth())
+    }
+
+    /// Takes this dir as the source of a clone into a checkout that began at `checkout_started`.
+    /// A Cargo target must be idle and fingerprinted before then: Cargo trusts a crate's output
+    /// when its fingerprint is newer than each source file, without reading the sources, so a
+    /// fingerprint written after the checkout began would vouch for sources it never saw. Other
+    /// kinds have no fingerprints; their tool checks them against the lockfile.
+    pub fn seed_source(&self, checkout_started: SystemTime) -> Result<SeedSource, SeedRefusal> {
+        match self.kind.recognize {
+            Recognize::CargoTag => match lock_target(&self.path) {
+                Err(LockError::Building) => Err(SeedRefusal::Building),
+                Err(LockError::Io(error)) => Err(SeedRefusal::Io(error)),
+                Ok(locked) if fingerprinted_before(&self.path, checkout_started) => {
+                    Ok(SeedSource::Cargo(locked))
+                }
+                Ok(_) => Err(SeedRefusal::TooNew),
+            },
+            Recognize::Named { .. } => Ok(SeedSource::Plain(self.path.clone())),
+        }
+    }
+}
+
+/// A build dir held still for cloning.
+pub enum SeedSource {
+    Cargo(LockedTarget),
+    Plain(PathBuf),
+}
+
+impl SeedSource {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Cargo(locked) => locked.path(),
+            Self::Plain(path) => path,
+        }
+    }
+}
+
+pub enum SeedRefusal {
+    Building,
+    /// A fingerprint was written after the new checkout began.
+    TooNew,
+    Io(io::Error),
+}
+
+fn fingerprinted_before(target: &Path, time: SystemTime) -> bool {
+    profile_dirs(target)
+        .iter()
+        .flat_map(|profile| subdirs(&profile.join(".fingerprint")))
+        .flat_map(|unit| entries(&unit))
+        .filter_map(|file| {
+            fs::metadata(file.path)
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .all(|modified| modified < time)
 }
 
 pub fn plan(collector: &Collector, kind: &BuildDirKind, context: &Context) -> Vec<Step> {
@@ -131,17 +215,18 @@ pub fn plan(collector: &Collector, kind: &BuildDirKind, context: &Context) -> Ve
         .iter()
         .filter(|dir| dir.kind.name == kind.name)
         .filter_map(|dir| match kind.recognize {
-            Recognize::CargoTag => cargo_target(&dir.path, threshold, context.env.now),
-            Recognize::Named { .. } => project_dir(&dir.path, threshold, context),
+            Recognize::CargoTag => cargo_target(dir, threshold, context.env.now),
+            Recognize::Named { .. } => project_dir(dir, threshold, context),
         })
         .collect()
 }
 
 /// A target is idle when no build wrote to `target/<profile>/<dir>` for a while; Cargo's locks
 /// catch a build starting now.
-fn cargo_target(path: &Path, threshold: Duration, now: SystemTime) -> Option<Step> {
+fn cargo_target(dir: &BuildDir, threshold: Duration, now: SystemTime) -> Option<Step> {
+    let path = &dir.path;
     let shown = path.display();
-    let idle = match newest_mtime(path, 2) {
+    let idle = match dir.last_written() {
         Ok(built) => now.duration_since(built).unwrap_or_default(),
         Err(error) => return Some(Step::Problem(format!("{shown}: {error}"))),
     };
@@ -157,9 +242,10 @@ fn cargo_target(path: &Path, threshold: Duration, now: SystemTime) -> Option<Ste
 
 /// Without a lock to consult, a folder counts as used when its tool wrote to it, when git
 /// recorded activity in its checkout, or while a process works inside the checkout.
-fn project_dir(path: &Path, threshold: Duration, context: &Context) -> Option<Step> {
+fn project_dir(dir: &BuildDir, threshold: Duration, context: &Context) -> Option<Step> {
+    let path = &dir.path;
     let shown = path.display();
-    let written = match newest_mtime(path, 1) {
+    let written = match dir.last_written() {
         Ok(written) => written,
         Err(error) => return Some(Step::Problem(format!("{shown}: {error}"))),
     };
@@ -289,13 +375,32 @@ mod tests {
     #[test]
     fn idle_targets_are_removed_and_fresh_ones_kept() {
         let root = tempfile::tempdir().unwrap();
-        let target = target(root.path());
+        let target = BuildDir::new(&CARGO_TARGETS, &target(root.path()));
         let later = SystemTime::now() + Duration::from_secs(8 * DAY);
         assert!(matches!(
             cargo_target(&target, CARGO_TARGETS.idle, later),
             Some(Step::Act { .. })
         ));
         assert!(cargo_target(&target, CARGO_TARGETS.idle, SystemTime::now()).is_none());
+    }
+
+    #[test]
+    fn seeds_only_from_targets_fingerprinted_before_the_checkout() {
+        let _guard = crate::FORK_GUARD
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let target = BuildDir::new(&CARGO_TARGETS, &target(root.path()));
+        let before = SystemTime::now() - Duration::from_secs(60);
+        let unit = target.path.join("debug/.fingerprint/app-1234");
+        fs::create_dir_all(&unit).unwrap();
+        fs::write(unit.join("dep-bin-app"), "").unwrap();
+        assert!(matches!(
+            target.seed_source(before),
+            Err(SeedRefusal::TooNew)
+        ));
+        let after = SystemTime::now() + Duration::from_secs(60);
+        assert!(target.seed_source(after).is_ok());
     }
 
     #[test]

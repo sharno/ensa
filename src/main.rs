@@ -1,5 +1,6 @@
 //! reclaim frees disk space by deleting what a rebuild, re-pull or reinstall restores: idle build
 //! output, merged worktrees, toolchains no project pins, unused container images and tool caches.
+//! It also seeds new git worktrees with build output cloned from their siblings.
 //!
 //! Every collector only plans: it returns steps, and one executor applies them. `reclaim plan`
 //! prints the same steps `reclaim run` would take.
@@ -9,8 +10,11 @@ mod collectors;
 mod config;
 mod env;
 mod fsutil;
+mod hook;
+mod log;
 mod platform;
 mod schedule;
+mod seed;
 mod step;
 mod survey;
 
@@ -35,13 +39,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show what `run` would delete, without deleting anything.
+    /// Show what `run` would delete and how much space it takes, without deleting anything.
     Plan {
         /// Collectors to plan. Defaults to the enabled ones; naming one runs it even if disabled.
         #[arg(value_parser = collectors::by_name)]
         collectors: Vec<&'static Collector>,
     },
-    /// Delete what the collectors find.
+    /// Delete what the collectors find, and record it in the log.
     Run {
         /// Collectors to run. Defaults to the enabled ones; naming one runs it even if disabled.
         #[arg(value_parser = collectors::by_name)]
@@ -49,10 +53,23 @@ enum Command {
     },
     /// List every collector, whether it is enabled and whether its tool is installed.
     List,
+    /// Show what earlier runs deleted.
+    Log,
     /// Run `reclaim run` on a schedule: launchd on macOS, a systemd user timer on Linux.
     Schedule {
         #[command(subcommand)]
         action: ScheduleAction,
+    },
+    /// Seed every new git worktree with build output cloned from its siblings.
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
+    },
+    /// The git post-checkout hook that `hook install` registers.
+    #[command(hide = true)]
+    Seed {
+        /// `<previous-head> <new-head> <branch-flag>`, as git passes them.
+        args: Vec<String>,
     },
 }
 
@@ -63,6 +80,12 @@ pub enum ScheduleAction {
         #[arg(long, default_value = "1d", value_parser = humantime::parse_duration)]
         every: Duration,
     },
+    Remove,
+}
+
+#[derive(Subcommand)]
+pub enum HookAction {
+    Install,
     Remove,
 }
 
@@ -84,16 +107,27 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let platform = Platform::current()?;
+    let quiet_env = || Env::without_processes(platform);
     match cli.command {
         Command::Plan { collectors } => collect(platform, collectors, Mode::Report),
         Command::Run { collectors } => collect(platform, collectors, Mode::Apply),
         Command::List => {
-            let env = Env::without_processes(platform)?;
+            let env = quiet_env()?;
             list(&env, &Settings::load(&env)?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::Log => log::show(&quiet_env()?).map(|()| ExitCode::SUCCESS),
         Command::Schedule { action } => {
-            schedule::apply(action, &Env::without_processes(platform)?).map(|()| ExitCode::SUCCESS)
+            schedule::apply(action, &quiet_env()?).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Hook { action } => hook::apply(action, &quiet_env()?).map(|()| ExitCode::SUCCESS),
+        // Seeding is an optimization: git turns a failing hook into a failed `git worktree add`
+        // even though the worktree exists, so problems are printed and the hook succeeds.
+        Command::Seed { args } => {
+            if let Err(error) = quiet_env().and_then(|env| seed::run(&args, &env)) {
+                eprintln!("reclaim seed: {error}");
+            }
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
@@ -113,26 +147,31 @@ fn collect(
         })
         .collect();
     let before = platform::free_bytes(&env.home);
-    let (_, failures) = chosen.iter().fold(
-        (Context::new(&env, &settings), 0),
-        |(context, failures), collector| {
+    let (_, tally) = chosen.iter().fold(
+        (Context::new(&env, &settings), Tally::default()),
+        |(context, total), collector| {
             let tally = run_collector(collector, &context, mode);
             // What a collector deleted may be what the next one would look at.
             let context = match tally.applied {
                 0 => context,
                 _ => context.resurvey(),
             };
-            (context, failures + tally.failed)
+            (context, total.add(tally))
         },
     );
-    if let (Mode::Apply, Ok(before), Ok(after)) = (mode, before, platform::free_bytes(&env.home)) {
-        println!(
-            "reclaim: freed {:.1} GB, {:.1} GB free",
-            gb(after.saturating_sub(before)),
-            gb(after)
-        );
+    match (mode, before, platform::free_bytes(&env.home)) {
+        (Mode::Report, _, _) => println!(
+            "reclaim: would free up to {} of folders (less where clones share disk blocks), plus what the tools clean",
+            fsutil::human(tally.bytes)
+        ),
+        (Mode::Apply, Ok(before), Ok(after)) => println!(
+            "reclaim: freed {}, {} free",
+            fsutil::human(after.saturating_sub(before)),
+            fsutil::human(after)
+        ),
+        (Mode::Apply, _, _) => {}
     }
-    Ok(match failures {
+    Ok(match tally.failed {
         0 => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     })
@@ -142,11 +181,24 @@ fn collect(
 struct Tally {
     applied: usize,
     failed: usize,
+    /// Disk space of the folders planned or removed.
+    bytes: u64,
+}
+
+impl Tally {
+    fn add(self, other: Self) -> Self {
+        Self {
+            applied: self.applied + other.applied,
+            failed: self.failed + other.failed,
+            bytes: self.bytes + other.bytes,
+        }
+    }
 }
 
 enum Outcome {
     Noted,
-    Applied,
+    Planned { bytes: u64 },
+    Applied { bytes: u64 },
     Failed,
 }
 
@@ -156,20 +208,26 @@ fn run_collector(collector: &Collector, context: &Context, mode: Mode) -> Tally 
         .plan(context)
         .into_iter()
         .map(|step| take(name, step, context.env, mode))
-        .fold(Tally::default(), |tally, outcome| match outcome {
-            Outcome::Noted => tally,
-            Outcome::Applied => Tally {
-                applied: tally.applied + 1,
-                ..tally
+        .map(|outcome| match outcome {
+            Outcome::Noted => Tally::default(),
+            Outcome::Planned { bytes } => Tally {
+                bytes,
+                ..Tally::default()
+            },
+            Outcome::Applied { bytes } => Tally {
+                applied: 1,
+                bytes,
+                ..Tally::default()
             },
             Outcome::Failed => Tally {
-                failed: tally.failed + 1,
-                ..tally
+                failed: 1,
+                ..Tally::default()
             },
         })
+        .fold(Tally::default(), Tally::add)
 }
 
-/// Prints a step and, in `Apply` mode, carries out its effect.
+/// Prints a step and, in `Apply` mode, carries out its effect and logs it.
 fn take(name: &str, step: Step, env: &Env, mode: Mode) -> Outcome {
     match (step, mode) {
         (Step::Note(note), _) => {
@@ -180,21 +238,35 @@ fn take(name: &str, step: Step, env: &Env, mode: Mode) -> Outcome {
             eprintln!("{name}: {problem}");
             Outcome::Failed
         }
-        (Step::Act { what, .. }, Mode::Report) => {
-            println!("{name}: would {what}");
-            Outcome::Noted
+        (Step::Act { what, effect }, Mode::Report) => {
+            let bytes = effect.dir().map_or(0, fsutil::disk_usage);
+            println!("{name}: would {what}{}", size_suffix(bytes));
+            Outcome::Planned { bytes }
         }
-        (Step::Act { what, effect }, Mode::Apply) => match apply(effect, env) {
-            Ok(summary) => {
-                let summary = summary.map(|line| format!(": {line}")).unwrap_or_default();
-                println!("{name}: {what}{summary}");
-                Outcome::Applied
+        (Step::Act { what, effect }, Mode::Apply) => {
+            let bytes = effect.dir().map_or(0, fsutil::disk_usage);
+            match apply(effect, env) {
+                Ok(summary) => {
+                    let summary = summary.map(|line| format!(": {line}")).unwrap_or_default();
+                    println!("{name}: {what}{}{summary}", size_suffix(bytes));
+                    if let Err(error) = log::append(env, name, &what, bytes) {
+                        eprintln!("{name}: could not log the deletion: {error}");
+                    }
+                    Outcome::Applied { bytes }
+                }
+                Err(error) => {
+                    eprintln!("{name}: failed to {what}: {error}");
+                    Outcome::Failed
+                }
             }
-            Err(error) => {
-                eprintln!("{name}: failed to {what}: {error}");
-                Outcome::Failed
-            }
-        },
+        }
+    }
+}
+
+fn size_suffix(bytes: u64) -> String {
+    match bytes {
+        0 => String::new(),
+        _ => format!(", {}", fsutil::human(bytes)),
     }
 }
 
@@ -224,10 +296,6 @@ fn list(env: &Env, settings: &Settings) {
     rows.iter().for_each(|[n, s, t, what]| {
         println!("{n:name$}  {s:state$}  {t:tool$}  {what}");
     });
-}
-
-fn gb(bytes: u64) -> f64 {
-    bytes as f64 / 1e9
 }
 
 /// Serializes tests that hold file locks with tests that spawn processes. A child forked while a

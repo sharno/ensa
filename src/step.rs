@@ -23,6 +23,7 @@ pub enum Effect {
     RemoveWorktree {
         main: PathBuf,
         worktree: PathBuf,
+        branch: Branch,
     },
     Run {
         program: &'static str,
@@ -30,12 +31,25 @@ pub enum Effect {
     },
 }
 
+/// What happens to the branch a removed worktree had checked out.
+pub enum Branch {
+    /// A detached HEAD, or the default branch, which stays.
+    Keep,
+    /// A landed branch. It goes only if it still points at `commit`, so a commit made after the
+    /// check keeps it.
+    Delete { reference: String, commit: String },
+}
+
 /// Carries out an effect; returns a one-line summary of what the tool reported, if any.
 pub fn apply(effect: Effect, env: &Env) -> Result<Option<String>, String> {
     match effect {
         Effect::RemoveCargoTarget(locked) => remove_dir(locked.path().to_owned()),
         Effect::RemoveDir(dir) => remove_dir(dir),
-        Effect::RemoveWorktree { main, worktree } => {
+        Effect::RemoveWorktree {
+            main,
+            worktree,
+            branch,
+        } => {
             env.run(
                 &main,
                 "git",
@@ -46,7 +60,12 @@ pub fn apply(effect: Effect, env: &Env) -> Result<Option<String>, String> {
             if let Some(parent) = worktree.parent() {
                 let _ = fs::remove_dir(parent);
             }
-            Ok(None)
+            match branch {
+                Branch::Keep => Ok(None),
+                Branch::Delete { reference, commit } => env
+                    .run(&main, "git", &["update-ref", "-d", &reference, &commit])
+                    .map(|_| None),
+            }
         }
         Effect::Run { program, args } => env.run(&env.home, program, &args).map(|stdout| {
             stdout

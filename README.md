@@ -108,11 +108,13 @@ ensa deletes only what a rebuild, re-pull or reinstall gives back:
   filled by hand with `pip install` is never touched.
 - **Anything in use is kept.** A folder is idle only when its tool has not written to it and git
   has recorded no activity in its checkout for the idle period. ensa also skips any checkout
-  a running process sits in, and holds Cargo's locks while it deletes a `target`.
+  a running process sits in, and holds Cargo's locks while it deletes a `target`. Only one
+  `ensa run` deletes at a time; a second one started meanwhile skips.
 - **Worktrees go only when their work landed**: the default branch contains the branch's commits,
   or already holds all its changes (a squash or rebase merge; checked locally with
   `git merge-tree`, no forge needed). They must also be clean, idle, not locked and without
-  checked-out submodules. `git worktree remove` refuses one with uncommitted files anyway.
+  checked-out submodules. `git worktree remove` refuses one with uncommitted files anyway. The
+  worktree's branch goes with it, unless it is the default branch or moved since the check.
 - **Containers keep their state.** Only images and anonymous volumes nothing uses are pruned.
   Stopped containers and named volumes stay.
 - **Interpreters in use stay.** A toolchain or Python is uninstalled only when no project pins it.

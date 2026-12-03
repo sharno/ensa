@@ -6,7 +6,7 @@
 use super::{Collector, Context};
 use crate::checkout::Checkout;
 use crate::env::Env;
-use crate::step::{Effect, Step, days};
+use crate::step::{Branch, Effect, Step, days};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -82,18 +82,69 @@ fn judge(worktree: Checkout, idle: Duration, env: &Env) -> Option<Step> {
                 Landed::AsCommits => "on the default branch",
                 Landed::AsChanges => "its changes are on the default branch",
             };
-            match hold(&worktree, &env.cwds) {
-                Some(reason) => Some(Step::Note(format!("keep {shown}: landed, but {reason}"))),
-                None => Some(Step::Act {
-                    what: format!("remove worktree {shown} ({how}, idle {})", days(idle)),
-                    effect: Effect::RemoveWorktree {
-                        main,
-                        worktree: worktree.root,
-                    },
-                }),
+            match (hold(&worktree, &env.cwds), branch(&worktree.root, env)) {
+                (Some(reason), _) => {
+                    Some(Step::Note(format!("keep {shown}: landed, but {reason}")))
+                }
+                (None, Err(error)) => Some(Step::Problem(format!("{shown}: {error}"))),
+                (None, Ok(branch)) => {
+                    let with_branch = match &branch {
+                        Branch::Keep => String::new(),
+                        Branch::Delete { reference, .. } => format!(
+                            " and branch {}",
+                            reference.trim_start_matches("refs/heads/")
+                        ),
+                    };
+                    Some(Step::Act {
+                        what: format!(
+                            "remove worktree {shown}{with_branch} ({how}, idle {})",
+                            days(idle)
+                        ),
+                        effect: Effect::RemoveWorktree {
+                            main,
+                            worktree: worktree.root,
+                            branch,
+                        },
+                    })
+                }
             }
         }
     }
+}
+
+/// Whether the worktree's branch goes with it. Its changes landed, so only the name is lost, but
+/// the default branch stays: a linked worktree may be the one that has it checked out.
+fn branch(root: &Path, env: &Env) -> Result<Branch, String> {
+    let commit = env.run(root, "git", &["rev-parse", "HEAD"])?;
+    // Fails on a detached HEAD.
+    let reference = env
+        .run(root, "git", &["symbolic-ref", "--quiet", "HEAD"])
+        .ok();
+    let remote_default = env
+        .run(
+            root,
+            "git",
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+        )
+        .ok()
+        .and_then(|name| name.trim().strip_prefix("origin/").map(str::to_owned));
+    let is_default = |reference: &str| {
+        let name = reference.trim_start_matches("refs/heads/");
+        ["main", "master"].contains(&name) || remote_default.as_deref() == Some(name)
+    };
+    Ok(match reference.as_deref().map(str::trim) {
+        None => Branch::Keep,
+        Some(reference) if is_default(reference) => Branch::Keep,
+        Some(reference) => Branch::Delete {
+            reference: reference.to_owned(),
+            commit: commit.trim().to_owned(),
+        },
+    })
 }
 
 /// Why a landed worktree still stays, if it does.
@@ -187,5 +238,24 @@ mod tests {
         assert_eq!(landed(&root.join("merged"), &env), Landed::AsCommits);
         assert_eq!(landed(&root.join("squashed"), &env), Landed::AsChanges);
         assert_eq!(landed(&root.join("pending"), &env), Landed::No);
+
+        // The default branch stays; a landed one goes with its worktree.
+        assert!(matches!(branch(&main, &env), Ok(Branch::Keep)));
+        let squashed = root.join("squashed");
+        let effect = Effect::RemoveWorktree {
+            main: main.clone(),
+            branch: branch(&squashed, &env).unwrap(),
+            worktree: squashed,
+        };
+        crate::step::apply(effect, &env).unwrap();
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--format=%(refname:short)"])
+            .current_dir(&main)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&branches.stdout),
+            "main\nmerged\npending\n"
+        );
     }
 }

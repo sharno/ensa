@@ -11,6 +11,7 @@ mod config;
 mod env;
 mod fsutil;
 mod hook;
+mod lock;
 mod log;
 mod platform;
 mod schedule;
@@ -140,6 +141,17 @@ fn collect(
 ) -> Result<ExitCode, String> {
     let env = Env::from_process(platform)?;
     let settings = Settings::load(&env)?;
+    // Held until this run ends. A plan deletes nothing, so it never waits on a run.
+    let _lock = match mode {
+        Mode::Report => None,
+        Mode::Apply => match lock::RunLock::take(&env)? {
+            lock::Taken::Held(lock) => Some(lock),
+            lock::Taken::Busy => {
+                println!("ensa: another run is deleting; skipping this one");
+                return Ok(ExitCode::SUCCESS);
+            }
+        },
+    };
     let chosen: Vec<&Collector> = ALL
         .iter()
         .filter(|collector| match named.is_empty() {

@@ -1,13 +1,23 @@
 # ensa
 
-Developer machines fill up with things that can be rebuilt: Cargo `target` dirs, `node_modules`,
-virtual environments, merged worktrees, old toolchains, container images and package caches.
-`ensa` finds what nothing uses any more and deletes it, on demand or on a schedule. It can also
-seed each new git worktree with build output cloned from its siblings, so the first build there
-is incremental.
+Download free disk space for your AI agents.
 
-The name is Egyptian Arabic for "forget it" (إنسى): ensa takes care of what you would rather not
-think about.
+Coding agents (Claude Code, Codex, opencode, Cursor and the rest) work in parallel, one git
+worktree per task. Each worktree builds its own Cargo `target`, installs its own `node_modules`
+and creates its own `.venv`, and none of them cleans up. A few weeks of agent work can fill a disk.
+
+ensa handles both ends of a worktree's life:
+
+- **When an agent starts**, `ensa hook install` seeds each new worktree with build output cloned
+  from its siblings. On APFS and reflink filesystems the clones share disk blocks, so they
+  cost no space up front, and the agent's first build compiles only its own changes.
+- **When the work lands**, ensa removes the worktree and its branch. It also removes build output
+  nothing touched for a while, toolchains no project pins, unused container images and stale
+  package caches. Daily, on a schedule, and only what a rebuild or reinstall gives back.
+
+It works just as well for humans, who also forget to clean up.
+
+The name is Egyptian Arabic for "forget it" (إنسى): you can forget about all of this.
 
 ```console
 $ ensa plan                 # show what would be deleted and how big it is

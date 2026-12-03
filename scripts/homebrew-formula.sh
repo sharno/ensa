@@ -14,7 +14,7 @@ archive() {
 
 cat <<FORMULA
 class Ensa < Formula
-  desc "Free disk space by deleting what a rebuild or reinstall restores"
+  desc "Free disk space for AI coding agents and their git worktrees"
   homepage "https://github.com/sharno/ensa"
   version "${tag#v}"
   license "MIT"

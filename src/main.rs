@@ -22,6 +22,7 @@ use clap::{Parser, Subcommand};
 use collectors::{ALL, Collector, Context};
 use config::Settings;
 use env::Env;
+use log::Freed;
 use platform::Platform;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -244,15 +245,22 @@ fn take(name: &str, step: Step, env: &Env, mode: Mode) -> Outcome {
             Outcome::Planned { bytes }
         }
         (Step::Act { what, effect }, Mode::Apply) => {
-            let bytes = effect.dir().map_or(0, fsutil::disk_usage);
+            let measured = effect.dir().map(fsutil::disk_usage);
             match apply(effect, env) {
                 Ok(summary) => {
-                    let summary = summary.map(|line| format!(": {line}")).unwrap_or_default();
-                    println!("{name}: {what}{}{summary}", size_suffix(bytes));
-                    if let Err(error) = log::append(env, name, &what, bytes) {
+                    let freed = match (measured, summary) {
+                        (Some(bytes), _) => Freed::Measured(bytes),
+                        (None, Some(line)) => Freed::Reported(line),
+                        (None, None) => Freed::Unknown,
+                    };
+                    let detail = freed.detail().map(|detail| format!(", {detail}"));
+                    println!("{name}: {what}{}", detail.unwrap_or_default());
+                    if let Err(error) = log::append(env, name, &what, &freed) {
                         eprintln!("{name}: could not log the deletion: {error}");
                     }
-                    Outcome::Applied { bytes }
+                    Outcome::Applied {
+                        bytes: measured.unwrap_or(0),
+                    }
                 }
                 Err(error) => {
                     eprintln!("{name}: failed to {what}: {error}");

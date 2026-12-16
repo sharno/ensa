@@ -1,15 +1,13 @@
 //! `ensa seed`, the git post-checkout hook that `ensa hook install` registers. When `git
-//! worktree add` creates a worktree, it clones each build dir the repository's other worktrees
-//! have (`target/`, `node_modules`) into the same place in the new one, taking the most recently
-//! written copy. A clone shares disk blocks until either side rewrites a file, and Cargo rebuilds
-//! only what its fingerprints say changed, so the first build compiles the worktree's own edits
-//! instead of every dependency.
+//! worktree add` creates a worktree, its manifests tell us where to look for `target/` and
+//! `node_modules` in sibling worktrees. A clone shares disk blocks until either side rewrites
+//! a file. Cargo rebuilds only what its fingerprints say changed.
 
 use crate::checkout::Checkout;
-use crate::collectors::{BuildDir, Seed, SeedRefusal, SeedSource};
+use crate::collectors::{BUILD_DIR_KINDS, BuildDir, BuildDirKind, Seed, SeedRefusal, SeedSource};
 use crate::env::Env;
+use crate::fsutil::{EntryKind, entries};
 use crate::platform::Platform;
-use crate::survey;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -28,7 +26,6 @@ enum CheckoutEvent {
 
 /// A sibling's build dir that could seed the same relative path here.
 struct Candidate {
-    relative: PathBuf,
     dir: BuildDir,
     written: SystemTime,
 }
@@ -39,8 +36,6 @@ enum Outcome {
         written: SystemTime,
     },
     AlreadyPresent,
-    /// The crate or package does not exist at this commit.
-    NotInThisCheckout,
     /// Every sibling copy is being built or was fingerprinted after this checkout began.
     NoSafeSource,
     Failed(String),
@@ -75,15 +70,25 @@ fn classify(args: &[String]) -> Result<CheckoutEvent, String> {
 
 fn seed(here: &Path, env: &Env) -> Result<Vec<(PathBuf, Outcome)>, String> {
     let started = checkout_started(here)?;
-    Ok(
-        by_location(siblings(here).iter().flat_map(|root| candidates(root)))
-            .into_iter()
-            .map(|(relative, candidates)| {
-                let outcome = place(here, &relative, candidates, started, env);
-                (relative, outcome)
-            })
-            .collect(),
-    )
+    let roots = siblings(here);
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(locations(here, Path::new(""), MAX_DEPTH)
+        .into_iter()
+        .filter_map(|(relative, kind)| {
+            let mut candidates: Vec<_> = roots
+                .iter()
+                .filter_map(|root| candidate(root, &relative, kind))
+                .collect();
+            if candidates.is_empty() {
+                return None;
+            }
+            candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.written));
+            let outcome = place(&here.join(&relative), candidates, started, env);
+            Some((relative, outcome))
+        })
+        .collect())
 }
 
 /// When git began this checkout. `git worktree add` writes the worktree's `.git` file before it
@@ -113,70 +118,83 @@ fn siblings(here: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn candidates(root: &Path) -> Vec<Candidate> {
-    survey::build_dirs(root, MAX_DEPTH)
+/// Walk the fresh checkout once. Only probe these exact paths in the populated siblings.
+fn locations(
+    here: &Path,
+    relative: &Path,
+    depth: usize,
+) -> BTreeMap<PathBuf, &'static BuildDirKind> {
+    let children = entries(&here.join(relative));
+    let local = BUILD_DIR_KINDS
         .into_iter()
-        .filter(|dir| dir.kind.seed == Seed::Clone)
-        .filter_map(|dir| {
-            Some(Candidate {
-                relative: dir.path.strip_prefix(root).ok()?.to_owned(),
-                written: dir.last_written().ok()?,
-                dir,
-            })
+        .filter_map(|kind| match kind.seed {
+            Seed::Never => None,
+            Seed::Beside { markers, output } => children
+                .iter()
+                .any(|entry| {
+                    matches!(entry.kind, EntryKind::File) && markers.contains(&entry.name.as_str())
+                })
+                .then(|| (relative.join(output), kind)),
+        });
+    let nested = children
+        .iter()
+        .filter(|entry| {
+            depth > 1
+                && matches!(entry.kind, EntryKind::Dir)
+                && !entry.name.starts_with('.')
+                && !matches!(
+                    entry.name.as_str(),
+                    "node_modules" | "target" | "__pycache__"
+                )
         })
-        .collect()
+        .filter_map(|entry| entry.path.strip_prefix(here).ok())
+        .flat_map(|child| locations(here, child, depth - 1));
+    local.chain(nested).collect()
 }
 
-/// Candidates grouped by relative path, newest first.
-fn by_location(candidates: impl Iterator<Item = Candidate>) -> BTreeMap<PathBuf, Vec<Candidate>> {
-    candidates
-        .fold(BTreeMap::new(), |mut groups, candidate| {
-            groups
-                .entry(candidate.relative.clone())
-                .or_insert_with(Vec::new)
-                .push(candidate);
-            groups
-        })
-        .into_iter()
-        .map(|(relative, mut group)| {
-            group.sort_by_key(|candidate| std::cmp::Reverse(candidate.written));
-            (relative, group)
-        })
-        .collect()
+fn candidate(root: &Path, relative: &Path, kind: &'static BuildDirKind) -> Option<Candidate> {
+    // A real directory in this branch may be a symlink in a sibling. Never probe through it.
+    let path = relative.iter().try_fold(root.to_owned(), |parent, name| {
+        let path = parent.join(name);
+        fs::symlink_metadata(&path).ok()?.is_dir().then_some(path)
+    })?;
+    if !kind.matches(&path) {
+        return None;
+    }
+    let dir = BuildDir::new(kind, &path);
+    Some(Candidate {
+        written: dir.last_written().ok()?,
+        dir,
+    })
 }
 
 fn place(
-    here: &Path,
-    relative: &Path,
+    destination: &Path,
     candidates: Vec<Candidate>,
     started: SystemTime,
     env: &Env,
 ) -> Outcome {
-    let destination = here.join(relative);
-    let parent_exists = destination.parent().is_some_and(Path::is_dir);
-    match (destination.exists(), parent_exists) {
-        (true, _) => Outcome::AlreadyPresent,
-        (false, false) => Outcome::NotInThisCheckout,
-        (false, true) => {
-            let source = candidates.into_iter().find_map(|candidate| {
-                match candidate.dir.seed_source(started) {
-                    Ok(source) => Some(Ok((source, candidate.written))),
-                    Err(SeedRefusal::Building | SeedRefusal::TooNew) => None,
-                    Err(SeedRefusal::Io(error)) => Some(Err(error.to_string())),
-                }
+    if destination.symlink_metadata().is_ok() {
+        return Outcome::AlreadyPresent;
+    }
+    let source =
+        candidates
+            .into_iter()
+            .find_map(|candidate| match candidate.dir.seed_source(started) {
+                Ok(source) => Some(Ok((source, candidate.written))),
+                Err(SeedRefusal::Building | SeedRefusal::TooNew) => None,
+                Err(SeedRefusal::Io(error)) => Some(Err(error.to_string())),
             });
-            match source {
-                None => Outcome::NoSafeSource,
-                Some(Err(error)) => Outcome::Failed(error),
-                Some(Ok((source, written))) => match clone_tree(&source, &destination, env) {
-                    Ok(()) => Outcome::Cloned {
-                        from: source.path().to_owned(),
-                        written,
-                    },
-                    Err(error) => Outcome::Failed(error),
-                },
-            }
-        }
+    match source {
+        None => Outcome::NoSafeSource,
+        Some(Err(error)) => Outcome::Failed(error),
+        Some(Ok((source, written))) => match clone_tree(&source, destination, env) {
+            Ok(()) => Outcome::Cloned {
+                from: source.path().to_owned(),
+                written,
+            },
+            Err(error) => Outcome::Failed(error),
+        },
     }
 }
 
@@ -239,7 +257,7 @@ fn report(relative: &Path, outcome: Outcome, now: SystemTime) {
             eprintln!("ensa seed: skipped {relative}: every sibling copy is building or newer");
         }
         Outcome::Failed(error) => eprintln!("ensa seed: could not clone {relative}: {error}"),
-        Outcome::AlreadyPresent | Outcome::NotInThisCheckout => {}
+        Outcome::AlreadyPresent => {}
     }
 }
 
@@ -261,6 +279,82 @@ mod tests {
     }
 
     #[test]
+    fn only_projects_in_the_new_checkout_get_a_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let here = root.path();
+        for marker in [
+            "package-lock.json",
+            "bun.lock",
+            "packages/web/pnpm-lock.yaml",
+            "tools/rs/Cargo.toml",
+            "old/package.json",
+            ".hidden/yarn.lock",
+            "node_modules/pkg/yarn.lock",
+            "a/b/c/yarn.lock",
+            "a/b/c/d/yarn.lock",
+        ] {
+            let path = here.join(marker);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        std::os::unix::fs::symlink(here.join("tools"), here.join("link")).unwrap();
+        let outputs: Vec<_> = locations(here, Path::new(""), MAX_DEPTH)
+            .into_keys()
+            .collect();
+        assert_eq!(
+            outputs,
+            [
+                "a/b/c/node_modules",
+                "node_modules",
+                "packages/web/node_modules",
+                "tools/rs/target",
+            ]
+            .map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn project_paths_keep_their_original_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        // APFS requires UTF-8. Linux also accepts names that cannot round-trip through String.
+        #[cfg(target_os = "macos")]
+        let name = "web 🦀\n".as_bytes();
+        #[cfg(not(target_os = "macos"))]
+        let name = b"web-\xff";
+        let package = Path::new(std::ffi::OsStr::from_bytes(name));
+        let dir = root.path().join(package);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("bun.lock"), "").unwrap();
+        let outputs = locations(root.path(), Path::new(""), MAX_DEPTH);
+        assert!(outputs.contains_key(&package.join("node_modules")));
+    }
+
+    #[test]
+    fn sibling_probes_require_a_lockfile_and_never_follow_directory_links() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let here = root.path().join("here");
+        let sibling = root.path().join("sibling");
+        fs::create_dir_all(here.join("web")).unwrap();
+        fs::write(here.join("web/yarn.lock"), "").unwrap();
+        let (relative, kind) = locations(&here, Path::new(""), MAX_DEPTH)
+            .pop_first()
+            .unwrap();
+
+        fs::create_dir_all(sibling.join("web/node_modules")).unwrap();
+        assert!(candidate(&sibling, &relative, kind).is_none());
+        fs::write(sibling.join("web/yarn.lock"), "").unwrap();
+        assert!(candidate(&sibling, &relative, kind).is_some());
+
+        fs::rename(sibling.join("web"), root.path().join("outside")).unwrap();
+        symlink("../outside", sibling.join("web")).unwrap();
+        assert!(candidate(&sibling, &relative, kind).is_none());
+    }
+
+    #[test]
     fn clones_idle_build_output_and_skips_venvs() {
         let _guard = crate::FORK_GUARD
             .lock()
@@ -270,6 +364,7 @@ mod tests {
         let main = root.join("main");
         fs::create_dir_all(main.join("web")).unwrap();
         git(&main, &["init"]);
+        fs::write(main.join("Cargo.toml"), "[workspace]").unwrap();
         fs::write(main.join("web/package.json"), "{}").unwrap();
         fs::write(main.join("web/package-lock.json"), "{}").unwrap();
         fs::write(main.join("uv.lock"), "").unwrap();

@@ -7,13 +7,14 @@ mod containers;
 mod pinned;
 mod worktrees;
 
-pub use build_dirs::{BUILD_DIR_KINDS, BuildDir, LockedTarget, Seed, SeedRefusal, SeedSource};
+pub use build_dirs::{
+    BUILD_DIR_KINDS, BuildDir, BuildDirKind, LockedTarget, Seed, SeedRefusal, SeedSource,
+};
 
 use crate::config::Settings;
 use crate::env::Env;
 use crate::step::Step;
 use crate::survey::Survey;
-use build_dirs::BuildDirKind;
 use caches::CacheSpec;
 use containers::Engine;
 use pinned::VersionManager;

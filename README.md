@@ -182,10 +182,11 @@ or a reflink filesystem shares blocks with its source, so deleting it frees less
 ## Seeding new worktrees
 
 `ensa hook install` adds a git config hook to your global config that runs `ensa seed`
-after every checkout. When `git worktree add` creates a worktree, ensa clones each `target/`
-and `node_modules` that the repository's other worktrees have into the same place, taking the
-most recently written copy. Clones share disk blocks until either side changes a file, so they
-cost no space up front, and Cargo rebuilds only what changed.
+after every checkout. When `git worktree add` creates a worktree, ensa scans the new checkout
+once for `Cargo.toml` and JavaScript lockfiles. It checks only the corresponding `target/` and
+`node_modules/` paths in sibling worktrees and clones the most recently written eligible copy.
+The scan includes the root and three levels of subdirectories. It skips hidden directories,
+symlinks and custom Cargo output paths. Clones share disk blocks until either side changes a file.
 
 A Cargo target is cloned only when no build holds its locks and every fingerprint in it predates
 the new checkout, so Cargo never trusts output built from other sources. Virtual environments are

@@ -20,10 +20,12 @@ pub struct BuildDirKind {
     pub seed: Seed,
 }
 
-/// Whether `ensa seed` clones this kind into a new worktree from a sibling worktree.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Locate the output from files present *before* the first build in a new checkout.
 pub enum Seed {
-    Clone,
+    Beside {
+        markers: &'static [&'static str],
+        output: &'static str,
+    },
     /// A venv's scripts name the venv's own path, so a clone would run the sibling's Python; a
     /// cache rebuilds quickly anyway.
     Never,
@@ -48,8 +50,20 @@ pub const CARGO_TARGETS: BuildDirKind = BuildDirKind {
     what: "Cargo target dirs no build wrote to for 7 days; `cargo build` restores them",
     idle: Duration::from_secs(7 * DAY),
     recognize: Recognize::CargoTag,
-    seed: Seed::Clone,
+    seed: Seed::Beside {
+        markers: &["Cargo.toml"],
+        output: "target",
+    },
 };
+
+const NODE_LOCKFILES: &[&str] = &[
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+];
 
 pub const NODE_MODULES: BuildDirKind = BuildDirKind {
     name: "node-modules",
@@ -60,16 +74,12 @@ pub const NODE_MODULES: BuildDirKind = BuildDirKind {
     recognize: Recognize::Named {
         names: &["node_modules"],
         inside: &[],
-        beside: &[
-            "package-lock.json",
-            "npm-shrinkwrap.json",
-            "yarn.lock",
-            "pnpm-lock.yaml",
-            "bun.lock",
-            "bun.lockb",
-        ],
+        beside: NODE_LOCKFILES,
     },
-    seed: Seed::Clone,
+    seed: Seed::Beside {
+        markers: NODE_LOCKFILES,
+        output: "node_modules",
+    },
 };
 
 pub const PYTHON_VENVS: BuildDirKind = BuildDirKind {

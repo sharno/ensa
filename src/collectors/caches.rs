@@ -53,6 +53,16 @@ pub const PNPM: CacheSpec = CacheSpec {
     enablement: Enablement::Default,
 };
 
+/// Blood keeps growing its cache until it is given a cap. Run outside a project, as here, this
+/// trims the shared cache only; a project's own `.blood` store holds parts that cannot be rebuilt.
+pub const BLOOD: CacheSpec = CacheSpec {
+    name: "blood-cache",
+    what: "Blood's shared build cache above 5 GB",
+    program: "blood",
+    args: &["cache", "prune", "--max-gb", "5"],
+    enablement: Enablement::Default,
+};
+
 pub const CONDA: CacheSpec = CacheSpec {
     name: "conda",
     what: "conda package tarballs and packages no environment uses",

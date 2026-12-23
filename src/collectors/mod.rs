@@ -54,6 +54,7 @@ pub const ALL: &[Collector] = &[
     Collector::Cache(&caches::MISE),
     Collector::Cache(&caches::UV),
     Collector::Cache(&caches::PNPM),
+    Collector::Cache(&caches::BLOOD),
     Collector::Cache(&caches::CONDA),
     Collector::Cache(&caches::PIP),
     Collector::Cache(&caches::NPM),

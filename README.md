@@ -149,6 +149,7 @@ ensa deletes only what a rebuild, re-pull or reinstall gives back:
 | `mise` | mise tool versions no config selects | on |
 | `uv-cache` | uv cache entries no longer used | on |
 | `pnpm-store` | pnpm store packages no project references | on |
+| `blood-cache` | Blood's shared build cache above 5 GB | on |
 | `conda` | conda tarballs and packages no environment uses | on |
 | `pip-cache`, `npm-cache`, `bun-cache`, `go-modules` | the whole cache | opt-in |
 

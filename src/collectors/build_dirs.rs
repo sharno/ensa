@@ -3,7 +3,7 @@
 
 use super::{Collector, Context};
 use crate::checkout::Checkout;
-use crate::fsutil::{entries, newest_mtime, subdirs};
+use crate::fsutil::{entries, newest_mtime, subdirs, try_subdirs};
 use crate::step::{Effect, Step, days};
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -205,30 +205,38 @@ pub enum SeedRefusal {
 }
 
 fn fingerprinted_before(target: &Path, time: SystemTime) -> bool {
-    profile_dirs(target)
-        .iter()
-        .flat_map(|profile| subdirs(&profile.join(".fingerprint")))
-        .flat_map(|unit| entries(&unit))
-        .filter_map(|file| {
-            fs::metadata(file.path)
-                .and_then(|meta| meta.modified())
-                .ok()
-        })
-        .all(|modified| modified < time)
+    profile_dirs(target).is_ok_and(|profiles| {
+        profiles
+            .iter()
+            .flat_map(|profile| subdirs(&profile.join(".fingerprint")))
+            .flat_map(|unit| entries(&unit))
+            .filter_map(|file| {
+                fs::metadata(file.path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+            })
+            .all(|modified| modified < time)
+    })
 }
 
-pub fn plan(collector: &Collector, kind: &BuildDirKind, context: &Context) -> Vec<Step> {
+/// Lazy, because a step for a Cargo target holds that target's lock files open: planning them all
+/// first would run out of file descriptors (launchd gives a job 256). It also dates each folder
+/// right before its removal rather than when the run began.
+pub fn plan<'a>(
+    collector: &Collector,
+    kind: &'static BuildDirKind,
+    context: &'a Context<'a>,
+) -> impl Iterator<Item = Step> + use<'a> {
     let threshold = context.settings.idle(collector, kind.idle);
     context
         .survey()
         .build_dirs
         .iter()
-        .filter(|dir| dir.kind.name == kind.name)
-        .filter_map(|dir| match kind.recognize {
+        .filter(move |dir| dir.kind.name == kind.name)
+        .filter_map(move |dir| match kind.recognize {
             Recognize::CargoTag => cargo_target(dir, threshold, context.env.now),
             Recognize::Named { .. } => project_dir(dir, threshold, context),
         })
-        .collect()
 }
 
 /// A target is idle when no build wrote to `target/<profile>/<dir>` for a while; Cargo's locks
@@ -308,9 +316,11 @@ impl LockedTarget {
     }
 }
 
-/// Takes every Cargo lock in the target exclusively; fails with `Building` when a build holds any.
+/// Takes every Cargo lock in the target exclusively; fails with `Building` when a build holds any,
+/// and with `Io` when part of the target is unreadable, since a lock there would go unseen.
 fn lock_target(target: &Path) -> Result<LockedTarget, LockError> {
     let locks = profile_dirs(target)
+        .map_err(LockError::Io)?
         .iter()
         .flat_map(|profile| CARGO_LOCKS.map(|name| profile.join(name)))
         .filter(|lock| lock.is_file())
@@ -324,15 +334,19 @@ fn lock_target(target: &Path) -> Result<LockedTarget, LockError> {
 
 /// `target/<profile>`, plus `target/<triple>/<profile>` for cross builds and nested targets such
 /// as rust-analyzer's. Every profile dir holds a `.cargo-lock`.
-fn profile_dirs(target: &Path) -> Vec<PathBuf> {
-    subdirs(target)
+fn profile_dirs(target: &Path) -> io::Result<Vec<PathBuf>> {
+    let with_nested = try_subdirs(target)?
         .into_iter()
-        .flat_map(|dir| {
-            let nested = subdirs(&dir);
-            std::iter::once(dir).chain(nested)
+        .map(|dir| {
+            let nested = try_subdirs(&dir)?;
+            Ok(std::iter::once(dir).chain(nested))
         })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(with_nested
+        .into_iter()
+        .flatten()
         .filter(|dir| dir.join(".cargo-lock").is_file())
-        .collect()
+        .collect())
 }
 
 fn lock_exclusive(path: &Path) -> Result<File, LockError> {
@@ -347,6 +361,8 @@ fn lock_exclusive(path: &Path) -> Result<File, LockError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Settings;
+    use crate::env::testing::scripted;
 
     fn target(root: &Path) -> PathBuf {
         let target = root.join("target");
@@ -392,6 +408,50 @@ mod tests {
             Some(Step::Act { .. })
         ));
         assert!(cargo_target(&target, CARGO_TARGETS.idle, SystemTime::now()).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_profile_is_an_error_rather_than_unlocked() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = target(root.path());
+        let profile = path.join("debug");
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o000)).unwrap();
+        let locked = lock_target(&path);
+        let step = cargo_target(
+            &BuildDir::new(&CARGO_TARGETS, &path),
+            CARGO_TARGETS.idle,
+            SystemTime::now() + Duration::from_secs(8 * DAY),
+        );
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(locked, Err(LockError::Io(_))));
+        assert!(matches!(step, Some(Step::Problem(_))));
+    }
+
+    /// Holding every idle target's locks at once ran a launchd job out of file descriptors.
+    #[test]
+    fn planning_locks_one_target_at_a_time() {
+        let _guard = crate::FORK_GUARD
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let targets = ["a", "b", "c"].map(|project| target(&root.path().join("src").join(project)));
+        let later = SystemTime::now() + Duration::from_secs(8 * DAY);
+        let env = scripted(root.path(), later, &[], |_, _, _| Ok(String::new()));
+        let settings = Settings::parse("roots = [\"~/src\"]", root.path()).unwrap();
+        let context = Context::new(&env, &settings);
+        let locked = || {
+            targets
+                .iter()
+                .filter(|target| matches!(lock_target(target), Err(LockError::Building)))
+                .count()
+        };
+        let held: Vec<usize> = Collector::BuildDirs(&CARGO_TARGETS)
+            .plan(&context)
+            .map(|_step| locked())
+            .collect();
+        assert_eq!(held, [1, 1, 1]);
+        assert_eq!(locked(), 0);
     }
 
     #[test]

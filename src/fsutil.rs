@@ -1,4 +1,5 @@
-//! Directory listing helpers that treat an unreadable directory as empty.
+//! Directory listing helpers. `entries` and `subdirs` treat an unreadable directory as empty;
+//! `try_subdirs` and `newest_mtime` report it, for checks that decide whether a folder may go.
 
 use std::collections::HashSet;
 use std::fs;
@@ -48,6 +49,21 @@ pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Like `subdirs`, but fails when `dir` cannot be read. A directory that is gone has none.
+pub fn try_subdirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let listed = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        listed => listed?,
+    };
+    listed
+        .map(|entry| {
+            let entry = entry?;
+            Ok(entry.file_type()?.is_dir().then(|| entry.path()))
+        })
+        .filter_map(Result::transpose)
+        .collect()
+}
+
 /// The newest mtime of `dir` and its subdirectories down to `depth`. A directory's mtime changes
 /// when entries are added or removed, so shallow levels date the last build or install without
 /// walking the whole tree.
@@ -55,10 +71,14 @@ pub fn newest_mtime(dir: &Path, depth: usize) -> io::Result<SystemTime> {
     let own = fs::metadata(dir)?.modified()?;
     Ok(match depth {
         0 => own,
-        _ => subdirs(dir)
+        _ => try_subdirs(dir)?
             .iter()
-            .filter_map(|child| newest_mtime(child, depth - 1).ok())
-            .fold(own, SystemTime::max),
+            .map(|child| newest_mtime(child, depth - 1))
+            // A build may delete a directory between the listing and this look at it.
+            .filter(|modified| {
+                !matches!(modified, Err(error) if error.kind() == io::ErrorKind::NotFound)
+            })
+            .try_fold(own, |newest, modified| Ok::<_, io::Error>(newest.max(modified?)))?,
     })
 }
 

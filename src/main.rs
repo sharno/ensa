@@ -219,7 +219,6 @@ fn run_collector(collector: &Collector, context: &Context, mode: Mode) -> Tally 
     let name = collector.name();
     collector
         .plan(context)
-        .into_iter()
         .map(|step| take(name, step, context.env, mode))
         .map(|outcome| match outcome {
             Outcome::Noted => Tally::default(),

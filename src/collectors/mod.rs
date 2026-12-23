@@ -117,13 +117,16 @@ impl Collector {
         }
     }
 
-    pub fn plan(&self, context: &Context) -> Vec<Step> {
+    /// Take each step before asking for the next: a step can hold locks on what it deletes.
+    pub fn plan<'a>(&self, context: &'a Context<'a>) -> Box<dyn Iterator<Item = Step> + 'a> {
         match self {
-            Self::Worktrees => worktrees::plan(self, context),
-            Self::BuildDirs(kind) => build_dirs::plan(self, kind, context),
-            Self::Pinned(manager) => pinned::plan(*manager, context),
-            Self::Containers(engine) => containers::plan(*engine, context.env),
-            Self::Cache(cache) => caches::plan(cache, context.env),
+            Self::Worktrees => Box::new(worktrees::plan(self, context).into_iter()),
+            Self::BuildDirs(kind) => Box::new(build_dirs::plan(self, kind, context)),
+            Self::Pinned(manager) => Box::new(pinned::plan(*manager, context).into_iter()),
+            Self::Containers(engine) => {
+                Box::new(containers::plan(*engine, context.env).into_iter())
+            }
+            Self::Cache(cache) => Box::new(caches::plan(cache, context.env).into_iter()),
         }
     }
 }
